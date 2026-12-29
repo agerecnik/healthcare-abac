@@ -1,0 +1,5 @@
+policy "Test writer can update an organization without reading it"
+permit
+    action == "fhir.update";
+    resource.resourceType == "Organization";
+    subject.claims.testIdentity == "writer";

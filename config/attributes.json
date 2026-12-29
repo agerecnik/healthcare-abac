@@ -1,0 +1,41 @@
+{
+  "issuer": "http://localhost:8180/realms/healthcare",
+  "practitionerSystem": "urn:healthcare:keycloak:healthcare",
+  "claims": ["organization", "testIdentity"],
+  "fields": {
+    "Organization": ["active"],
+    "Patient": ["managingOrganization.reference"],
+    "Observation": ["subject.reference"],
+    "Condition": ["subject.reference", "clinicalStatus.coding.system", "clinicalStatus.coding.code"]
+  },
+  "lookups": {
+    "practitioner": {
+      "type": "Practitioner", "parameter": "identifier",
+      "fields": ["active", "identifier.system", "identifier.value"]
+    },
+    "patient": {
+      "type": "Patient", "parameter": "identifier",
+      "fields": ["identifier.system", "identifier.value"]
+    },
+    "patientExists": {"type": "Patient", "fields": []},
+    "roles": {
+      "type": "PractitionerRole", "parameter": "practitioner",
+      "fields": ["active", "practitioner.reference", "period.start", "period.end",
+                 "organization.reference", "code.coding.system", "code.coding.code"]
+    },
+    "teams": {
+      "type": "CareTeam", "parameter": "subject",
+      "fields": ["status", "subject.reference", "period.start", "period.end",
+                 "participant.member.reference", "participant.period.start", "participant.period.end"]
+    }
+  },
+  "careTeamPatient": {
+    "Patient": "resourceId",
+    "Observation": "subject.reference",
+    "Condition": "subject.reference"
+  },
+  "archives": {
+    "orthanc": {"HOSPITAL-A": "urn:healthcare:a", "HOSPITAL-B": "urn:healthcare:b"}
+  },
+  "tags": ["StudyDescription"]
+}

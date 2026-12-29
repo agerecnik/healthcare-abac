@@ -1,0 +1,69 @@
+import copy
+import json
+import time
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+
+from client import token, fhir, dicomweb
+from fixtures import ROOT
+
+
+class ClinicalTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        for name in ("admin", "alice", "bob", "nancy", "inspector", "visitor"):
+            setattr(cls, name, token(name))
+
+    def status(self, expected, response):
+        self.assertEqual(expected, response[0])
+        if expected >= 400:
+            self.assertNotIn(b"Synthetic", response[1])
+        return response
+
+    def read(self, path, user=None):
+        response = self.status(200, fhir(user or self.inspector, path))
+        return json.loads(response[1])
+
+    def update(self, path, row, user=None, method="PUT", **headers):
+        return self.status(200, fhir(user or self.admin, path, method, row, **headers))
+
+    def create(self, data, user=None):
+        response = self.status(201, fhir(user or self.admin, "/" + data["resourceType"], "POST", data))
+        path = response[2]["Location"].removeprefix("/fhir").split("/_history")[0]
+        self.addCleanup(self.delete, path)
+        return path
+
+    def delete(self, path):
+        self.status(204, fhir(self.admin, path, "DELETE"))
+
+    @contextmanager
+    def change(self, path, edit):
+        original = self.read(path)
+        row = copy.deepcopy(original)
+        edit(row)
+        self.update(path, row)
+        try:
+            yield
+        finally:
+            self.update(path, original)
+
+    def check_study(self, user, study, status):
+        self.status(status, dicomweb(user, f"/studies/{ROOT}.{study}"))
+
+    def wait_status(self, expected, user, path, send=fhir):
+        for _ in range(60):
+            if send(user, path)[0] == expected:
+                return
+            time.sleep(0.25)
+        self.fail(f"Policy did not yield HTTP {expected}")
+
+
+@contextmanager
+def temporary_policy(name, text):
+    rule = Path("/policies", name + ".sapl")
+    rule.write_text(text)
+    try:
+        yield
+    finally:
+        rule.unlink(missing_ok=True)

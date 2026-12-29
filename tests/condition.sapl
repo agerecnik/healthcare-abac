@@ -1,0 +1,8 @@
+policy "Nurses search and read active conditions on their team"
+permit
+    "nurse" in subject.roles;
+    resource.resourceType == "Condition";
+    action in ["fhir.search", "fhir.read"];
+    var active = {"system": "http://terminology.hl7.org/CodeSystem/condition-clinical", "code": "active"};
+    action == "fhir.search" || (active in resource.currentResource.clinicalStatus.coding &&
+        (environment.lookup + "careTeam").<http.get>.value == true);

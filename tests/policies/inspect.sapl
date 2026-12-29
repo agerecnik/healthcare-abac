@@ -1,0 +1,5 @@
+policy "Test inspector checks stored resources"
+permit
+    subject.claims.testIdentity == "inspector";
+    action == "fhir.read" || (action == "fhir.search" &&
+        resource.resourceType in ["Observation", "Patient", "PractitionerRole"]);

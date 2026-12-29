@@ -1,0 +1,4 @@
+policy "Administrators manage FHIR resources"
+permit
+    "admin" in subject.roles;
+    action in ["fhir.read", "fhir.create", "fhir.update", "fhir.delete", "fhir.search", "fhir.history", "fhir.meta", "fhir.bundle"];

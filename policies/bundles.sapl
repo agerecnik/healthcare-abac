@@ -1,0 +1,5 @@
+policy "Clinicians and nurses submit batches and transactions"
+permit
+    action == "fhir.bundle";
+    resource.bundleType in ["batch", "transaction"];
+    "nurse" in subject.roles || "clinician" in subject.roles;

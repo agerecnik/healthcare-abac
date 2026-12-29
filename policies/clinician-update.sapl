@@ -1,0 +1,7 @@
+policy "Clinicians update patients on their team"
+permit
+    action == "fhir.update";
+    resource.resourceType == "Patient";
+    "clinician" in subject.roles;
+    !("admin" in subject.roles);
+    (environment.lookup + "careTeam").<http.get>.value == true;

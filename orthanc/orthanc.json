@@ -1,0 +1,27 @@
+{
+  "StorageDirectory": "/data",
+  "DicomServerEnabled": false,
+  "RemoteAccessAllowed": true,
+  "AuthenticationEnabled": false,
+  "OrthancExplorerEnabled": false,
+  "WebDavEnabled": false,
+  "HttpDescribeErrors": false,
+  "HttpThreadsCount": 32,
+  "MaximumRequestBodySizeMB": 64,
+  "OverwriteInstances": false,
+  "HttpRequestTimeout": 30,
+  "Plugins": [
+    "/plugin/query.so",
+    "/usr/share/orthanc/plugins-available/libOrthancPython.so",
+    "/usr/share/orthanc/plugins-available/libOrthancDicomWeb.so"
+  ],
+  "PythonScript": "/plugin/dicomweb.py",
+  "DicomWeb": {
+    "Enable": true,
+    "Root": "/native/",
+    "PublicRoot": "/dicom-web/",
+    "EnableWado": false,
+    "StudiesMetadata": "Full",
+    "SeriesMetadata": "Full"
+  }
+}

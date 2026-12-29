@@ -1,0 +1,5 @@
+policy "Test inspector checks individual stored instances"
+permit
+    action == "dicom.retrieve";
+    resource.sopInstanceUid != undefined;
+    subject.claims.testIdentity == "inspector";

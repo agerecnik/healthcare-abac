@@ -1,0 +1,7 @@
+policy "Clinicians find and store images for patients on their team"
+permit
+    action in ["dicom.study", "dicom.store"];
+    "clinician" in subject.roles;
+    var clinician = {"system": "urn:healthcare:role", "code": "clinician"};
+    (environment.lookup + "affiliations").<http.get>.value[?(clinician in @.codes)] != [];
+    (environment.lookup + "careTeam").<http.get>.value == true;

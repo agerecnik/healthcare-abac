@@ -1,0 +1,10 @@
+policy "Clinicians retrieve MR images for patients on their team"
+permit
+    action in ["dicom.retrieve", "dicom.metadata"];
+    "clinician" in subject.roles;
+    var clinician = {"system": "urn:healthcare:role", "code": "clinician"};
+    (environment.lookup + "affiliations").<http.get>.value[?(clinician in @.codes)] != [];
+    (environment.lookup + "careTeam").<http.get>.value == true;
+    var instances = (environment.lookup + "instances").<http.get>.value;
+    instances != [];
+    instances[?(@.modality != "MR")] == [];

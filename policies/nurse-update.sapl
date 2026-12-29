@@ -1,0 +1,10 @@
+policy "Nurses update contact details for patients on their team"
+permit
+    action == "fhir.update";
+    resource.resourceType == "Patient";
+    "nurse" in subject.roles;
+    !("admin" in subject.roles);
+    environment.versionMatched == true;
+    environment.changedPaths != [];
+    environment.changedPaths[?(!(@.field in ["contact", "telecom"]))] == [];
+    (environment.lookup + "careTeam").<http.get>.value == true;

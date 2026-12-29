@@ -1,0 +1,5 @@
+policy "Clinicians and nurses search patients and observations and view their history"
+permit
+    action in ["fhir.search", "fhir.history"];
+    resource.resourceType in ["Patient", "Observation"];
+    "nurse" in subject.roles || "clinician" in subject.roles;

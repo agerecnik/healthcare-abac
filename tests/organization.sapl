@@ -1,0 +1,6 @@
+policy "Nurses read active organizations"
+permit
+    action == "fhir.read";
+    resource.resourceType == "Organization";
+    "nurse" in subject.roles;
+    resource.currentResource.active == true;

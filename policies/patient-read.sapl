@@ -1,0 +1,11 @@
+policy "Clinicians read patients at their hospital or on their team"
+permit
+    action in ["fhir.read", "fhir.meta"];
+    resource.resourceType == "Patient";
+    "clinician" in subject.roles;
+    !("admin" in subject.roles);
+    var organization = resource.currentResource.managingOrganization.reference;
+    var clinician = {"system": "urn:healthcare:role", "code": "clinician"};
+    (organization != undefined &&
+        (environment.lookup + "affiliations").<http.get>.value[?(@.organization == organization && clinician in @.codes)] != [])
+        || (environment.lookup + "careTeam").<http.get>.value == true;

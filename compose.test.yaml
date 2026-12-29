@@ -1,0 +1,21 @@
+include:
+  - path: [compose.base.yaml, tests/overrides.yaml]
+
+services:
+  tests:
+    profiles: [test]
+    networks: [default, policy]
+    build: ./tests
+    command: run.py
+    environment:
+      PYTHONPATH: /orthanc-src
+    depends_on:
+      unit: {condition: service_completed_successfully}
+      abac: {condition: service_healthy}
+      orthanc: {condition: service_healthy}
+      hapi: {condition: service_healthy}
+    volumes:
+      - client-data:/client-data:ro
+      - test-policies:/policies
+      - faults:/faults
+      - ./orthanc:/orthanc-src:ro

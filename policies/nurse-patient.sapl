@@ -1,0 +1,7 @@
+policy "Nurses read patients on their team"
+permit
+    action in ["fhir.read", "fhir.meta"];
+    resource.resourceType == "Patient";
+    "nurse" in subject.roles;
+    !("admin" in subject.roles);
+    (environment.lookup + "careTeam").<http.get>.value == true;

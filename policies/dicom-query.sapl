@@ -1,0 +1,6 @@
+policy "Clinicians with a current affiliation search the archive"
+permit
+    action == "dicom.query";
+    "clinician" in subject.roles;
+    var clinician = {"system": "urn:healthcare:role", "code": "clinician"};
+    (environment.lookup + "affiliations").<http.get>.value[?(clinician in @.codes)] != [];

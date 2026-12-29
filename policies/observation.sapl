@@ -1,0 +1,7 @@
+policy "Care team members read and create observations"
+permit
+    action in ["fhir.read", "fhir.meta", "fhir.create"];
+    resource.resourceType == "Observation";
+    "clinician" in subject.roles || "nurse" in subject.roles;
+    !("admin" in subject.roles);
+    (environment.lookup + "careTeam").<http.get>.value == true;

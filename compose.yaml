@@ -1,0 +1,9 @@
+include:
+  - path: [compose.base.yaml, config/demo.yaml]
+
+services:
+  demo:
+    profiles: [client]
+    build: ./tests
+    volumes:
+      - client-data:/client-data:ro

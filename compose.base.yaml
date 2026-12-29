@@ -1,0 +1,109 @@
+x-ready: &ready
+  interval: 5s
+  timeout: 5s
+  retries: 90
+  start_period: 15s
+
+services:
+  setup:
+    build: ./tests
+    command: setup.py
+    volumes:
+      - realm:/import
+      - hapi-config:/hapi
+      - orthanc-config:/orthanc
+      - abac-config:/abac
+      - client-data:/client-data
+      - fhir-data:/fhir-data
+      - identity:/identity
+    network_mode: none
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4.7
+    command: start-dev --import-realm --hostname=http://localhost:8180 --health-enabled=true
+    environment:
+      JAVA_OPTS_KC_HEAP: -Xms64m -Xmx320m
+      JAVA_OPTS_APPEND: -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=96m
+      KC_LOG_LEVEL: error
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    volumes:
+      - realm:/opt/keycloak/data/import:ro
+      - identity:/opt/keycloak/data/h2
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/localhost/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+
+  sapl:
+    image: ghcr.io/heutelbeck/sapl-node:4.1.4
+    networks: [policy]
+    environment:
+      IO_SAPL_PDP_EMBEDDED_PDPCONFIGTYPE: DIRECTORY
+      IO_SAPL_NODE_ALLOWNOAUTH: "true"
+      IO_SAPL_PDP_EMBEDDED_POLICIESPATH: /pdp/data
+      SERVER_SSL_ENABLED: "false"
+      LOGGING_LEVEL_ROOT: ERROR
+      JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -Xmx192m -XX:ReservedCodeCacheSize=64m
+      BPL_JVM_THREAD_COUNT: "40"
+    volumes:
+      - ./policies:/pdp/data:ro
+
+  abac:
+    build: ./abac-service
+    networks: [default, policy]
+    depends_on:
+      keycloak: {condition: service_healthy}
+      sapl: {condition: service_started}
+    volumes:
+      - abac-config:/private:ro
+      - ./config:/config:ro
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r=>process.exit(+!r.ok))"]
+
+  hapi:
+    build: ./hapi
+    environment:
+      JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -Xms96m -Xmx520m -Xss512k -XX:ReservedCodeCacheSize=128m
+      SPRING_DATASOURCE_URL: jdbc:h2:file:/data/fhir
+      HAPI_FHIR_CUSTOMBEANPACKAGES: healthcare
+      LOGGING_LEVEL_CA_UHN_FHIR_INTERCEPTOR: "OFF"
+      HAPI_FHIR_OPENAPIENABLED: "false"
+      HAPI_FHIR_SUBSCRIPTION_RESTHOOK_ENABLED: "false"
+      HAPI_FHIR_NARRATIVE_ENABLED: "false"
+      LOGGING_LEVEL_ROOT: ERROR
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    volumes:
+      - fhir-data:/data
+      - hapi-config:/private:ro
+      - ./config:/config:ro
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "java", "-cp", "/app/extra-classes", "healthcare.Health"]
+
+  orthanc:
+    build: ./orthanc
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    volumes:
+      - archive:/data
+      - orthanc-config:/private:ro
+      - ./config:/config:ro
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8042/health')"]
+
+volumes:
+  realm:
+  hapi-config:
+  orthanc-config:
+  abac-config:
+  client-data:
+  fhir-data:
+  identity:
+  archive:
+
+networks:
+  policy:
+    internal: true
