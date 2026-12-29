@@ -37,7 +37,6 @@ import static healthcare.Authorization.*;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class FhirInterceptor implements Filter {
     @Autowired @Lazy Storage storage;
-    @Autowired @Lazy Interactions interactions;
     @Autowired private ObjectProvider<RestfulServer> servers;
     @Autowired @Lazy WriteChecks checks;
     @Autowired private ObjectProvider<AuthorizedPages> pages;
@@ -59,7 +58,8 @@ public class FhirInterceptor implements Filter {
         server.setDefaultPreferReturn(PreferReturnEnum.MINIMAL);
         server.getFhirContext().setParserErrorHandler(new StrictErrorHandler());
         server.getFhirContext().getParserOptions().setStripVersionsFromReferences(false);
-        if (!server.getInterceptorService().registerInterceptor(new DirectAuthorization(storage, checks))) {
+        if (!server.getInterceptorService().registerInterceptor(pages.getObject())
+                || !server.getInterceptorService().registerInterceptor(new FhirAuthorization(storage, checks))) {
             throw new IllegalStateException("FHIR authorization registration failed");
         }
         ready = true;
@@ -100,7 +100,8 @@ public class FhirInterceptor implements Filter {
             }
             for (var header : List.of("X-HTTP-Method-Override", "X-Method-Override", "If-None-Exist",
                     "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "Range", "Content-Encoding",
-                    "Content-Location", "X-Rewrite-History", "X-Retry-On-Version-Conflict", "X-Upsert-Existence-Check")) {
+                    "Content-Location", "X-Rewrite-History", "X-Retry-On-Version-Conflict", "X-Upsert-Existence-Check",
+                    "X-Transaction-Semantics")) {
                 if (http.getHeader(header) != null) {
                     throw new Refused(400);
                 }
@@ -117,13 +118,9 @@ public class FhirInterceptor implements Filter {
                 if (!clinicalLock.tryLock(15, TimeUnit.SECONDS)) {
                     throw new Refused(503);
                 }
-                if ("POST".equals(http.getMethod()) && (path.equals("/fhir") || path.equals("/fhir/"))) {
-                    bundle(http, reply, auth);
-                } else {
-                    http.setAttribute(Authorization.class.getName(), auth);
-                    boolean form = "POST".equals(http.getMethod()) && path.endsWith("/_search");
-                    chain.doFilter(form ? searchForm(http) : http, response);
-                }
+                http.setAttribute(Authorization.class.getName(), auth);
+                boolean form = "POST".equals(http.getMethod()) && path.endsWith("/_search");
+                chain.doFilter(form ? searchForm(http) : http, response);
                 reply.flushBuffer();
             } finally {
                 if (clinicalLock.isHeldByCurrentThread()) {
@@ -160,20 +157,6 @@ public class FhirInterceptor implements Filter {
                 return params;
             }
         };
-    }
-
-    // Phase 5 will move the root Bundle endpoint to HAPI.
-    private void bundle(HttpServletRequest http, HttpServletResponse reply, Authorization auth)
-            throws IOException {
-        if (!List.of("application/json", "application/fhir+json").contains(contentType(http))) {
-            throw new Refused(415);
-        }
-        var data = json.readTree(body(http, 1024 * 1024));
-        var result = interactions.execute(auth, "POST", "", data, http.getHeader("If-Match"),
-                "return=representation".equals(http.getHeader("Prefer")));
-        reply.setStatus(result.status());
-        reply.setContentType("application/fhir+json");
-        reply.getWriter().write(result.body().toString());
     }
 
     static String contentType(HttpServletRequest http) {

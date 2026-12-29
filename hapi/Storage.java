@@ -27,6 +27,8 @@ class Storage {
 
     Storage(FhirContext fhir, DaoRegistry daos, ca.uhn.fhir.jpa.api.config.JpaStorageSettings settings) {
         settings.setReuseCachedSearchResultsForMillis(0L);
+        // Keep all native batch entries on the request thread under the clinical lock.
+        settings.setBundleBatchPoolSize(1);
         this.fhir = fhir;
         this.daos = daos;
     }

@@ -41,24 +41,40 @@ The first full run passed all 13 new cases and exposed one comparison of entire 
 
 During development, 18 focused HTTP tests passed. Additional isolated probes verified that a working continuation returned 403 after 122 seconds while the original query still worked. With 500 active Observations, a one-match search succeeded. With 501 it returned 503 and no entries. A filter reducing that set to 500 succeeded. Over-limit history also returned 503. With one Patient and 499 reverse includes the request took 30 seconds and returned 503 without entries. With 500 reverse includes it returned 503 in 0.2 seconds. The synthetic probe database was discarded before regression testing.
 
-### Remaining work
+## H4 phase 5 · Native batch and transaction processing
 
-- The temporary Bundle path still includes the root POST branch in `FhirInterceptor`, `Bundles`, `Interactions` and its JSON Patch execution, `BundleReads` and the Bundle-only thread-local write tracking. Collection GET entries share the same selection code and use HAPI's DAO parameter translation and Bundle factory. The experimental transaction adapter remains test-only.
+`FhirProviders` binds the R4 transaction method at `SERVER_PROVIDER_METHOD_BOUND`. HAPI parses the Bundle, processes batches and transactions, orders writes, executes JSON Patch, resolves references and builds responses. The clinical lock still covers the complete request. The batch pool size is one so HAPI executes its independent subtransactions on the calling thread. Entry state is separate even when URLs repeat. Batch writes precede reads and responses retain their original positions.
+
+The mixed-transaction exception follows the phase 1 experiment. HAPI 8.12.0 normally commits writes before GETs and represents failed GETs as entry statuses. `transactionNested` rejects GETs. For a transaction with both writes and reads, an outer Spring transaction runs the native write subtransaction and invokes HAPI's read bindings before commit. The coordinator inserts the GET response entries in their original positions. Read-only and write-only transactions and batches use the native system DAO directly.
+
+`FhirAuthorization` replaces `DirectAuthorization` and shares checks across direct requests and Bundle entries. The pre-handled hook corrects HAPI's batch VREAD classification when the ID has no version. The original entry condition is checked after SAPL while HAPI operates on the version pinned under the lock. Updates are checked against the previous version and effective changes. Bundled creates require a POST at prestorage and receive their create decision at deferred precommit, once HAPI has resolved forward references. `STORAGE_TRANSACTION_PROCESSED` verifies the actual stored versions and authorizes requested write representations before commit. This also handles unchanged updates that skip HAPI's precommit hook.
+
+Removed the root Bundle dispatcher, `Bundles`, `Interactions`, `BundleReads`, manual reference substitution, application JSON Patch execution and the thread-local write tracker. Phase 4 page selection now runs through the same provider bindings for direct and Bundle reads. Remaining compatibility code validates supported entry shapes, pins versions, checks read-only transaction statuses, suppresses diagnostic outcomes, normalizes weak ETags and coordinates mixed transactions. The experiment remains test-only.
+
+### Phase 5 verification
+
+**All 111 tests passed** with `docker compose -p healthcare-abac-h4-bundles -f compose.test.yaml run --rm --build tests`. The run started with 22 FHIR versions and five DICOM instances. Five TypeScript and 106 Python tests passed, including every Phase 4 regression and 14 new HTTP tests in `tests/test_native_bundles.py`. The final run verified that mixed searches saw both newly created resources, all three history scopes saw the latest uncommitted version and continuation links worked after commit. Pending CareTeam changes caused dependent explicit reads, searches and history to fail with 503 and leave the stored version unchanged.
+
+All 23 focused HTTP tests passed during development. In a mixed transaction, the search filter, forward and reverse includes, instance history, version read, metadata and ordinary read reflected the correct versions. Failures during search and history rolled back the preceding write. Further probes confirmed resolved references in returned representations. They also exposed a 500 for a missing write URL and a valueless search parameter. HAPI returned bare numeric version numbers in Bundle response ETags. The regression tests now check client errors for those malformed entries and weak ETag reuse. Tests compare the numeric part of native status strings such as `200 OK`.
+
+### Remaining limitations
+
+- HAPI must parse the whole request before per-entry batch handling. Invalid Bundle structure can reject the request. Transactions reject repeated writes to one existing target. A pending change conservatively blocks external lookups for the affected type unless the lookup only checks existence and the write is an update. This can reject transactions involving unrelated resources of the same type.
 - Searches support basic parameters, one-hop named includes and reverse includes. History supports `_count`. Pages reflect live data and policy changes. Continuations are local to the server and token, expire or can be evicted, and must be followed with GET. Each request scans up to 500 candidates plus a lookahead for overflow. Filtering and current-version checks can exhaust the time or lookup budget before that limit.
 - The strict R4 parser is supplemented by required top-level element checks. Full profile validation, XML and FHIRPath Patch remain outside the supported interface. JSON Patch cannot replace the root or resource identity.
 - Clinical requests remain serialized. FHIR and Orthanc reads are independent. Membership changes cannot revoke transfers already underway.
 
 ### Implementation size
 
-Physical lines including comments and blanks, counted from the working tree. HAPI gained 244 lines since phase 3. The 1,822 Java lines include 392 in the temporary `BundleReads`, `Bundles` and `Interactions` classes. Test support includes the isolated Compose file, all of `tests/` and the TypeScript test. The separate H4 experiment (1,121 lines) and generated npm lockfile (1,485 lines) are excluded from the total.
+Physical lines including comments and blanks, counted from the working tree. Phase 5 removed the three temporary Bundle classes (392 lines). HAPI Java decreased by 75 lines overall. Test support includes the isolated Compose file, all of `tests/` and the TypeScript test. The separate H4 experiment (1,121 lines) and generated npm lockfile (1,485 lines) are excluded from the total.
 
 | Component | Lines |
 | --- | ---: |
-| HAPI Java | 1,822 |
+| HAPI Java | 1,747 |
 | ABAC TypeScript | 444 |
 | Orthanc Python and C | 498 |
 | SAPL policies | 79 |
 | Build and configuration | 267 |
-| Tests, demo and test support | 2,203 |
-| Documentation including the specification | 411 |
-| Total | 5,724 |
+| Tests, demo and test support | 2,477 |
+| Documentation including the specification | 439 |
+| Total | 5,951 |

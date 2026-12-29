@@ -67,7 +67,7 @@ services:
       JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -Xms96m -Xmx520m -Xss512k -XX:ReservedCodeCacheSize=128m
       SPRING_DATASOURCE_URL: jdbc:h2:file:/data/fhir
       HAPI_FHIR_CUSTOMBEANPACKAGES: healthcare
-      HAPI_FHIR_CUSTOMINTERCEPTORCLASSES: healthcare.AuthorizedPages
+      HAPI_FHIR_CUSTOMINTERCEPTORCLASSES: healthcare.FhirProviders
       LOGGING_LEVEL_CA_UHN_FHIR_INTERCEPTOR: "OFF"
       HAPI_FHIR_OPENAPIENABLED: "false"
       HAPI_FHIR_SUBSCRIPTION_RESTHOOK_ENABLED: "false"

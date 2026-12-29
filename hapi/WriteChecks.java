@@ -1,8 +1,5 @@
 package healthcare;
 
-import ca.uhn.fhir.interceptor.api.Hook;
-import ca.uhn.fhir.interceptor.api.Pointcut;
-import ca.uhn.fhir.interceptor.api.IInterceptorService;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.springframework.stereotype.Component;
@@ -12,8 +9,6 @@ import static healthcare.Authorization.*;
 @Component
 public class WriteChecks {
     private final Storage storage;
-    // Only the old Bundle executor invokes DAOs without a clinical RequestDetails.
-    private final ThreadLocal<Expected> active = new ThreadLocal<>();
 
     static class Expected {
         final String action;
@@ -28,9 +23,8 @@ public class WriteChecks {
         }
     }
 
-    WriteChecks(Storage storage, IInterceptorService interceptors) {
+    WriteChecks(Storage storage) {
         this.storage = storage;
-        interceptors.registerInterceptor(this);
     }
 
     static String etag(ObjectNode resource) {
@@ -57,36 +51,6 @@ public class WriteChecks {
             throw new Refused(412);
         }
         return new Expected(action, current, proposed);
-    }
-
-    void begin(Expected change) {
-        active.set(change);
-    }
-
-    void end() {
-        active.remove();
-    }
-
-    @Hook(Pointcut.STORAGE_PRECOMMIT_RESOURCE_CREATED)
-    public void created(IBaseResource created) {
-        check("create", null, created);
-    }
-
-    @Hook(Pointcut.STORAGE_PRECOMMIT_RESOURCE_UPDATED)
-    public void updated(IBaseResource previous, IBaseResource updated) {
-        check("update", previous, updated);
-    }
-
-    @Hook(Pointcut.STORAGE_PRESTORAGE_RESOURCE_DELETED)
-    public void deleted(IBaseResource previous) {
-        check("delete", previous, null);
-    }
-
-    private void check(String action, IBaseResource previous, IBaseResource next) {
-        var change = active.get();
-        if (change != null) {
-            check(change, action, previous, next);
-        }
     }
 
     void check(Expected change, String action, IBaseResource previous, IBaseResource next) {

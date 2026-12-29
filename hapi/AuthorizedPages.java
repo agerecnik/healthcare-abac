@@ -60,7 +60,7 @@ public class AuthorizedPages {
         return op == SEARCH_TYPE || op == HISTORY_SYSTEM || op == HISTORY_TYPE || op == HISTORY_INSTANCE || op == GET_PAGE;
     }
 
-    static void start(RequestDetails request, HttpServletRequest http, Authorization auth) {
+    static void checkRoute(RequestDetails request, HttpServletRequest http) {
         String path = http.getRequestURI();
         boolean get = http.getMethod().equals("GET");
         String type = request.getResourceName();
@@ -93,11 +93,9 @@ public class AuthorizedPages {
                 throw new Refused(403);
             }
         }
-        request.getUserData().put(Authorization.class, auth);
     }
 
-    @Hook(SERVER_PROVIDER_METHOD_BOUND)
-    public BaseMethodBinding bind(BaseMethodBinding binding) {
+    BaseMethodBinding bind(BaseMethodBinding binding) {
         if (binding instanceof SearchMethodBinding && binding.getProvider() instanceof IResourceProvider provider) {
             var type = provider.getResourceType();
             return new SearchMethodBinding(type, type, binding.getMethod(), binding.getContext(), provider) {
@@ -139,11 +137,12 @@ public class AuthorizedPages {
     }
 
     private IBundleProvider first(RequestDetails request, Supplier<IBundleProvider> invoke) {
-        var auth = (Authorization) request.getUserData().get(Authorization.class);
+        var auth = FhirAuthorization.call(request).auth;
         String type = request.getResourceName();
         String id = request.getId() == null ? null : request.getId().getIdPart();
         boolean history = request.getRestOperationType() != SEARCH_TYPE;
         int count = validate(registry.getObject(), type, history, request.getParameters());
+        request.getUserData().remove(SearchParameterMap.class);
         authorize(auth, type, id, history);
         var source = invoke.get();
         var filters = (SearchParameterMap) request.getUserData().get(SearchParameterMap.class);
@@ -224,12 +223,11 @@ public class AuthorizedPages {
     }
 
     private static IBundleProvider checked(RequestDetails request, IBundleProvider page) {
-        request.getUserData().put(IBundleProvider.class, page);
+        FhirAuthorization.call(request).page = page;
         return page;
     }
 
-    static void verify(RequestDetails request, IBaseResource response) {
-        var page = (IBundleProvider) request.getUserData().get(IBundleProvider.class);
+    static void verify(IBundleProvider page, IBaseResource response) {
         if (page == null || !(response instanceof Bundle bundle) || bundle.hasTotal()
                 || !bundle.getEntry().stream().map(Bundle.BundleEntryComponent::getResource).toList()
                         .equals(page.getResourceListComplete())) {
@@ -249,7 +247,7 @@ public class AuthorizedPages {
     final IPagingProvider paging = new IPagingProvider() {
         @Override
         public IBundleProvider retrieveResultList(RequestDetails request, String searchId, String pageId) {
-            var auth = (Authorization) request.getUserData().get(Authorization.class);
+            var auth = FhirAuthorization.call(request).auth;
             var cursor = cursors.getIfPresent(pageId);
             if (cursor == null || !cursor.searchId.equals(searchId) || !cursor.caller.equals(caller(auth))
                     || !(cursor.query.history() ? "history" : "searchset").equals(request.getParameters().get("_bundletype")[0])) {

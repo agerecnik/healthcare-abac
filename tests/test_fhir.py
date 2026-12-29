@@ -18,8 +18,12 @@ def entry(method, url, resource=None, match=None):
     return item
 
 
-def bundle(user, entries, kind="transaction"):
-    return fhir(user, "", "POST", {"resourceType": "Bundle", "type": kind, "entry": entries})
+def bundle(user, entries, kind="transaction", **headers):
+    return fhir(user, "", "POST", {"resourceType": "Bundle", "type": kind, "entry": entries}, **headers)
+
+
+def statuses(entries):
+    return [row["response"]["status"].split()[0] for row in entries]
 
 
 def etag(resource):

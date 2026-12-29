@@ -6,7 +6,7 @@ import uuid
 from client import fhir, token
 from fixtures import observation, reference, role
 from support import ClinicalTest
-from test_fhir import entry, bundle, etag
+from test_fhir import entry, bundle, etag, statuses
 
 
 class Bundles(ClinicalTest):
@@ -32,8 +32,7 @@ class Bundles(ClinicalTest):
         self.status(403, bundle(self.nancy, [update, denied]))
         self.assertEqual(self.read(path), patient)
         result = self.status(200, bundle(self.nancy, [update, denied], "batch"))
-        statuses = [row["response"]["status"] for row in json.loads(result[1])["entry"]]
-        self.assertEqual(statuses, ["200", "403"])
+        self.assertEqual(statuses(json.loads(result[1])["entry"]), ["200", "403"])
         self.assertEqual(self.read(path)["telecom"], change["telecom"])
         self.status(403, bundle(self.nancy, [update], "transaction"))
 
@@ -70,12 +69,15 @@ class Bundles(ClinicalTest):
         patient = {**entry("POST", "Patient", {"resourceType": "Patient", "active": True}), "fullUrl": name}
         result = observation("a")
         result["subject"] = reference(name)
-        response = self.status(200, bundle(self.admin, [entry("POST", "Observation", result), patient]))
+        response = self.status(200, bundle(self.admin, [entry("POST", "Observation", result), patient],
+                                           Prefer="return=representation"))
         created = json.loads(response[1])["entry"]
         observation_path, patient_path = ["/" + item["response"]["location"].split("/_history")[0] for item in created]
         self.addCleanup(self.delete, patient_path)
         self.addCleanup(self.delete, observation_path)
         self.assertEqual(self.read(observation_path)["subject"], reference(patient_path[1:]))
+        self.assertEqual(created[0]["resource"], self.read(observation_path))
+        self.assertEqual(created[1]["resource"], self.read(patient_path))
 
     def test_no_self_assignment_or_clinical_administration(self):
         def snapshot(url):

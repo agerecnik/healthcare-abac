@@ -8,7 +8,7 @@ from fixtures import dicom
 from images import store, target, files
 from support import ClinicalTest
 from test_dicom import study_number
-from test_fhir import bundle, entry
+from test_fhir import bundle, entry, statuses
 
 
 @contextmanager
@@ -112,5 +112,5 @@ class Failures(ClinicalTest):
             result = bundle(self.alice, [entry("GET", "Observation/a"), entry("GET", "Patient/a")], "batch")
             self.status(200, result)
             rows = json.loads(result[1])["entry"]
-            self.assertEqual([row["response"]["status"] for row in rows], ["503", "200"])
+            self.assertEqual(statuses(rows), ["503", "200"])
             self.assertNotIn("resource", rows[0])

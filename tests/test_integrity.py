@@ -44,6 +44,10 @@ class FhirIntegrity(ClinicalTest):
                 time.sleep(0.25)
             self.status(503, result)
             self.assertEqual(self.read(path), original)
+            for query in ("Observation?_id=a", "Observation/a/_history"):
+                with self.subTest(query=query):
+                    self.status(503, bundle(self.alice, [entries[0], entry("GET", query)]))
+                    self.assertEqual(self.read(path), original)
 
     def test_labels_do_not_grant_permissions(self):
         path = self.create({

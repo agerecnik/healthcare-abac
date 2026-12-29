@@ -3,6 +3,8 @@ package healthcare;
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.model.PrePatchDetails;
 import ca.uhn.fhir.rest.api.PatchTypeEnum;
+import ca.uhn.fhir.rest.api.RequestTypeEnum;
+import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import ca.uhn.fhir.rest.api.server.IPreResourceAccessDetails;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.ResponseDetails;
@@ -10,7 +12,10 @@ import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.http.HttpServletRequest;
+import org.hl7.fhir.instance.model.api.IBaseBundle;
 import org.hl7.fhir.instance.model.api.IBaseResource;
+import org.hl7.fhir.r4.model.Bundle;
+import org.hl7.fhir.r4.model.Bundle.HTTPVerb;
 import org.springframework.http.MediaType;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -22,17 +27,17 @@ import static ca.uhn.fhir.interceptor.api.Pointcut.*;
 import static ca.uhn.fhir.rest.api.RestOperationTypeEnum.*;
 import static healthcare.Authorization.*;
 
-public class DirectAuthorization {
+public class FhirAuthorization {
     private static final MediaType FHIR_JSON = MediaType.valueOf("application/fhir+json");
     private final Storage storage;
     private final WriteChecks checks;
 
-    DirectAuthorization(Storage storage, WriteChecks checks) {
+    FhirAuthorization(Storage storage, WriteChecks checks) {
         this.storage = storage;
         this.checks = checks;
     }
 
-    private static class Call {
+    static class Call {
         final Authorization auth;
         final String ifMatch;
         final boolean representation;
@@ -40,15 +45,29 @@ public class DirectAuthorization {
         ObjectNode response;
         String etag;
         WriteChecks.Expected change;
+        IBundleProvider page;
+        boolean meta;
+        boolean patched;
 
         Call(Authorization auth, String ifMatch, boolean representation) {
             this.auth = auth;
             this.ifMatch = ifMatch;
             this.representation = representation;
         }
+
+        void verifyRead(Storage storage, IBaseResource resource) {
+            if (page != null) {
+                AuthorizedPages.verify(page, resource);
+                return;
+            }
+            if (resource == null || (meta ? !"Parameters".equals(resource.fhirType())
+                    : !storage.encode(resource).equals(response))) {
+                throw new Refused(403);
+            }
+        }
     }
 
-    private static Call call(RequestDetails request) {
+    static Call call(RequestDetails request) {
         if (request.getUserData().get(Call.class) instanceof Call call) {
             return call;
         }
@@ -63,10 +82,10 @@ public class DirectAuthorization {
         }
         requireJson(request);
         if (AuthorizedPages.handles(request)) {
-            AuthorizedPages.start(request, http, auth);
+            request.getUserData().put(Call.class, new Call(auth, null, false));
+            AuthorizedPages.checkRoute(request, http);
             return true;
         }
-        checkRoute(request, http);
         var prefer = request.getHeaders("Prefer");
         if (!prefer.isEmpty() && !prefer.equals(List.of("return=minimal"))
                 && !prefer.equals(List.of("return=representation"))) {
@@ -75,27 +94,61 @@ public class DirectAuthorization {
         var call = new Call(auth, request.getHeader("If-Match"), prefer.contains("return=representation"));
         request.getUserData().put(Call.class, call);
         var operation = request.getRestOperationType();
+        if (operation == TRANSACTION) {
+            if (!List.of("/fhir", "/fhir/").contains(http.getRequestURI()) || call.ifMatch != null
+                    || !request.getParameters().isEmpty()) {
+                throw new Refused(403);
+            }
+            request.setRequestContents(readBody(http, false));
+            return true;
+        }
+        checkRoute(request, http);
         if (operation == CREATE || operation == UPDATE || operation == PATCH) {
             request.setRequestContents(readBody(http, operation == PATCH));
         }
-        if (operation == READ || operation == CREATE) {
-            return true;
-        }
-
-        call.current = storage.existing(request.getResourceName(), request.getId().getIdPart());
-        switch (operation) {
-            case VREAD -> {
-                auth.require("history", target(call.current));
-                auth.require("read", target(call.current));
-            }
-            case META, EXTENDED_OPERATION_INSTANCE -> auth.require("meta", target(call.current));
-            case UPDATE, PATCH -> {
-                // HAPI checks If-Match before prepatch. Pin its write to the version read
-                // under the clinical lock. Enforce the original condition after SAPL.
+        if (operation == UPDATE || operation == PATCH || operation == DELETE) {
+            call.current = storage.existing(request.getResourceName(), request.getId().getIdPart());
+            if (operation != DELETE) {
                 request.setHeaders("If-Match", List.of(WriteChecks.etag(call.current)));
             }
         }
         return true;
+    }
+
+    @Hook(SERVER_INCOMING_REQUEST_PRE_HANDLED)
+    public void read(RequestDetails request) {
+        if (request.getRequestType() != RequestTypeEnum.GET) {
+            return;
+        }
+        var bundle = FhirProviders.state(request);
+        if (bundle != null) {
+            var entry = bundle.reads.remove();
+            request.getUserData().put(Call.class, entry);
+            // HAPI 8.12 uses the binding's default VREAD for ordinary GETs in a batch.
+            if (request.getRestOperationType() == VREAD && !request.getId().hasVersionIdPart()) {
+                request.setRestOperationType(READ);
+            }
+        }
+        if (AuthorizedPages.handles(request)) {
+            return;
+        }
+        var call = call(request);
+        call.auth.scope = null;
+        if (request.getRestOperationType() == READ) {
+            return;
+        }
+        var current = storage.existing(request.getResourceName(), request.getId().getIdPart());
+        switch (request.getRestOperationType()) {
+            case VREAD -> {
+                call.auth.require("history", target(current));
+                call.auth.require("read", target(current));
+            }
+            case META, EXTENDED_OPERATION_INSTANCE -> {
+                call.auth.require("meta", target(current));
+                call.meta = true;
+            }
+            default -> throw new Refused(403);
+        }
     }
 
     private static void checkRoute(RequestDetails request, HttpServletRequest http) {
@@ -166,12 +219,14 @@ public class DirectAuthorization {
 
     @Hook(STORAGE_PRESTORAGE_RESOURCE_PREPATCH)
     public void patch(RequestDetails request, PrePatchDetails patch) {
-        var call = call(request);
-        if (request.getRestOperationType() != PATCH || patch.getPatchType() != PatchTypeEnum.JSON_PATCH
+        var bundle = FhirProviders.state(request);
+        var call = bundle == null ? call(request) : bundle.write(patch.getResource(), HTTPVerb.PATCH);
+        if ((bundle == null && request.getRestOperationType() != PATCH) || patch.getPatchType() != PatchTypeEnum.JSON_PATCH
                 || !storage.encode(patch.getResource()).equals(call.current)) {
             throw new Refused(403);
         }
         call.auth.require("read", target(call.current));
+        call.patched = true;
         // HAPI can overwrite a patched ID with the URL ID before the update hook.
         try {
             var operations = json.readTree(patch.getPatchBody());
@@ -193,38 +248,48 @@ public class DirectAuthorization {
 
     @Hook(STORAGE_PRESTORAGE_RESOURCE_CREATED)
     public void creating(RequestDetails request, IBaseResource resource) {
-        if (request.getRestOperationType() != CREATE) {
+        var bundle = FhirProviders.state(request);
+        if (bundle != null) {
+            // Only a POST may create. HAPI has not yet resolved forward references.
+            bundle.write(resource, HTTPVerb.POST);
+            storage.validate(resource);
+            return;
+        }
+        if (request.getRestOperationType() != CREATE || !request.getResourceName().equals(resource.fhirType())) {
             throw new Refused(403);
         }
-        authorize(request, "create", null, resource);
+        authorize(call(request), "create", null, resource);
     }
 
     @Hook(STORAGE_PRESTORAGE_RESOURCE_UPDATED)
     public void updating(RequestDetails request, IBaseResource previous, IBaseResource next) {
-        if (request.getRestOperationType() != UPDATE && request.getRestOperationType() != PATCH) {
+        var bundle = FhirProviders.state(request);
+        if (bundle == null && request.getRestOperationType() != UPDATE && request.getRestOperationType() != PATCH) {
             throw new Refused(403);
         }
-        authorize(request, "update", previous, next);
+        var call = bundle == null ? call(request) : bundle.write(previous, HTTPVerb.PUT);
+        authorize(call, "update", previous, next);
     }
 
     @Hook(STORAGE_PRESTORAGE_RESOURCE_DELETED)
     public void deleting(RequestDetails request, IBaseResource previous) {
-        if (request.getRestOperationType() != DELETE) {
+        var bundle = FhirProviders.state(request);
+        if (bundle == null && request.getRestOperationType() != DELETE) {
             throw new Refused(403);
         }
-        authorize(request, "delete", previous, null);
-        checks.check(call(request).change, "delete", previous, null);
+        var call = bundle == null ? call(request) : bundle.write(previous, HTTPVerb.DELETE);
+        authorize(call, "delete", previous, null);
+        checks.check(call.change, "delete", previous, null);
     }
 
-    private void authorize(RequestDetails request, String action, IBaseResource previous, IBaseResource next) {
-        var call = call(request);
+    private void authorize(Call call, String action, IBaseResource previous, IBaseResource next) {
         if (call.change != null || previous != null && !storage.encode(previous).equals(call.current)) {
             throw new Refused(409);
         }
         if (next != null) {
             storage.validate(next);
-            if (!request.getResourceName().equals(next.fhirType()) || previous != null
-                    && !previous.getIdElement().getIdPart().equals(next.getIdElement().getIdPart())) {
+            if (previous != null && (!previous.fhirType().equals(next.fhirType())
+                    || !previous.getIdElement().getIdPart().equals(next.getIdElement().getIdPart()))) {
                 throw new Refused(400);
             }
         }
@@ -242,27 +307,79 @@ public class DirectAuthorization {
 
     @Hook(STORAGE_PRECOMMIT_RESOURCE_CREATED)
     public void created(RequestDetails request, IBaseResource resource) {
-        checks.check(call(request).change, "create", null, resource);
+        var bundle = FhirProviders.state(request);
+        var call = bundle == null ? call(request) : bundle.write(resource, HTTPVerb.POST);
+        if (bundle != null) {
+            authorize(call, "create", null, resource);
+        }
+        checks.check(call.change, "create", null, resource);
     }
 
     @Hook(STORAGE_PRECOMMIT_RESOURCE_UPDATED)
     public void updated(RequestDetails request, IBaseResource previous, IBaseResource next) {
-        checks.check(call(request).change, "update", previous, next);
+        var bundle = FhirProviders.state(request);
+        var call = bundle == null ? call(request) : bundle.write(previous, HTTPVerb.PUT);
+        checks.check(call.change, "update", previous, next);
+    }
+
+    @Hook(STORAGE_TRANSACTION_PROCESSED)
+    public void processed(RequestDetails request, IBaseBundle response) {
+        var state = FhirProviders.state(request);
+        var results = ((Bundle) response).getEntry();
+        for (int i = 0; i < state.transactionEntries.size(); i++) {
+            var entry = state.transactionEntries.get(i);
+            var method = entry.getRequest().getMethod();
+            if (method == HTTPVerb.GET) {
+                continue;
+            }
+            var call = state.calls.get(entry);
+            if (call.change == null || method == HTTPVerb.PATCH && !call.patched) {
+                throw new Refused(403);
+            }
+            var result = results.get(i);
+            if (method == HTTPVerb.DELETE) {
+                result.setResource(null);
+                continue;
+            }
+            verifyStored(call, result.getResource());
+            if (call.response == null) {
+                result.setResource(null);
+            }
+        }
+    }
+
+    private void verifyStored(Call call, IBaseResource representation) {
+        var proposed = call.change.proposed;
+        String id = proposed.has("id") ? proposed.get("id").asText() : representation.getIdElement().getIdPart();
+        var stored = storage.existing(proposed.path("resourceType").asText(), id);
+        WriteChecks.verify(call.change, stored);
+        // HAPI skips the precommit update hook for an unchanged PUT.
+        if (stored.equals(call.current)) {
+            call.change.checked = true;
+        }
+        call.etag = WriteChecks.etag(stored);
+        if (representation != null && !stored.equals(storage.encode(representation))) {
+            throw new Refused(409);
+        }
+        if (call.representation && call.auth.allowed("read", target(stored), json.createObjectNode())) {
+            call.response = stored;
+        }
     }
 
     @Hook(STORAGE_PREACCESS_RESOURCES)
     public void access(RequestDetails request, IPreResourceAccessDetails details) {
-        if (AuthorizedPages.handles(request)) {
-            // The provider must authorize candidates before selecting the page.
+        if (AuthorizedPages.handles(request) || request.getRestOperationType() == TRANSACTION) {
+            // Page selection and the transaction's final representations are checked later.
             return;
         }
         var call = call(request);
         if (details.size() != 1) {
             throw new Refused(403);
         }
-        var row = storage.encode(details.getResource(0));
+        var resource = details.getResource(0);
         switch (request.getRestOperationType()) {
             case READ, VREAD -> {
+                var row = storage.encode(resource);
                 var id = request.getId();
                 if (!request.getResourceName().equals(row.path("resourceType").asText())
                         || !id.getIdPart().equals(row.path("id").asText())
@@ -273,19 +390,8 @@ public class DirectAuthorization {
                 call.response = row;
             }
             case CREATE, UPDATE, PATCH -> {
-                var stored = storage.existing(row.path("resourceType").asText(), row.path("id").asText());
-                WriteChecks.verify(call.change, stored);
-                if (!stored.equals(row)) {
-                    throw new Refused(409);
-                }
-                // HAPI skips the precommit update hook for an unchanged PUT.
-                if (stored.equals(call.current)) {
-                    call.change.checked = true;
-                }
-                call.etag = WriteChecks.etag(stored);
-                if (call.representation && call.auth.allowed("read", target(stored), json.createObjectNode())) {
-                    call.response = stored;
-                } else {
+                verifyStored(call, resource);
+                if (call.response == null) {
                     details.setDontReturnResourceAtIndex(0);
                 }
             }
@@ -298,20 +404,20 @@ public class DirectAuthorization {
         if (response.getResponseCode() >= 400) {
             return true;
         }
-        if (AuthorizedPages.handles(request)) {
-            AuthorizedPages.verify(request, resource);
+        var operation = request.getRestOperationType();
+        if (operation == TRANSACTION) {
+            var state = FhirProviders.state(request);
+            if (state == null || resource == null || state.response != resource) {
+                throw new Refused(403);
+            }
             return true;
         }
         var call = call(request);
-        var operation = request.getRestOperationType();
         if (operation == DELETE) {
-            // HAPI otherwise includes its deletion OperationOutcome.
             response.setResponseResource(null);
             response.setResponseCode(204);
-        } else if (operation == META || operation == EXTENDED_OPERATION_INSTANCE) {
-            if (resource == null || !"Parameters".equals(resource.fhirType())) {
-                throw new Refused(403);
-            }
+        } else if (AuthorizedPages.handles(request) || operation == READ || operation == VREAD || call.meta) {
+            call.verifyRead(storage, resource);
         } else if (resource != null && !storage.encode(resource).equals(call.response)) {
             throw new Refused(403);
         }
