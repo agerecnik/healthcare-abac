@@ -9,19 +9,39 @@ Implemented H1–H3, H5 and M1–M8. Verification used the working tree on Docke
 - `docker compose -p healthcare-abac-check up -d --build --wait --wait-timeout 300` started the demo with only Keycloak published on 127.0.0.1:8180. The first demo request returned 503 during concurrent builds. A repeat succeeded. The cause of this and the earlier Observation denial is unconfirmed.
 - After editing a Patient and uploading an MR instance, I ran `docker compose -p healthcare-abac-check down`, repeated the startup command and ran `docker compose -p healthcare-abac-check run --rm --build demo`. Both FHIR and DICOMweb returned the expected 200 and 403. Separate reads confirmed the edited phone number, version 2 and byte-identical MR data.
 
-Production still uses custom REST routing, Bundle execution and response construction. The parser checks required top-level R4 elements and does not perform full profile validation. XML and FHIRPath Patch remain closed. Cross-server reads are independent. Membership changes cannot revoke transfers already underway.
+## H4 phases 2 and 3 · HAPI FHIR 8.12.0
 
-## H4 phase 1 · HAPI FHIR 8.12.0 experiment
+The isolated phase 1 experiment passed all 26 tests in `experiments/h4/probe.py`. It demonstrated authorization before JSON Patch evaluation, independent response checks, no-op updates without a precommit hook and native reference resolution. Filtering before pagination and rollback on mixed reads needed adapters. The experiment also exposed missing mandatory fields, early version conflicts, create-on-update in Bundles and plain batch GETs reported as VREAD.
 
-All 26 tests in `experiments/h4/probe.py` passed with `docker compose -p healthcare-abac-h4-review-8852405353 -f compose.base.yaml -f tests/overrides.yaml -f experiments/h4/compose.yaml run --rm --build tests`. This was a separate run from the 72 production regressions above.
+Direct requests now reach HAPI's servlet and native R4 providers. The interceptor authorizes reads, version reads, instance `$meta`, create, replacement, JSON Patch and delete. Version reads check history permission and both versions. Writes use the same policy facts and effective changes as Bundle entries. Precommit checks and an in-transaction read verify creates and updates. Delete checks the live resource before HAPI's integrity checks. A returned representation requires its own read decision. Denial suppresses the body and evaluation failure rolls back the write.
 
-- HAPI called the read check before JSON Patch evaluation for direct, transaction and batch requests. A forbidden field change and an injected change after update authorization both rolled back. An unchanged PUT still reached update authorization but skipped the precommit update hook.
-- The search binding and paging provider filtered before filling the page, omitted totals, rechecked access after a policy change and aborted on evaluation failure. The experiment supports one outstanding continuation and only tests simple searches.
-- The outer Spring transaction around HAPI's nested writes and explicit instance reads rolled back on denied, missing and failed reads. A permitted read saw the new state. In a batch, a successful write survived a denied read. Direct and Bundle write responses had separate read checks before commit. Ordinary denial suppressed the body and evaluation failure rolled back the affected write.
-- A forward Observation reference was a URN at prestorage and resolved at precommit, where the first create decision for that resource ran. The tested PUT already had a resolved reference at update authorization. Denial rolled back both entries in each case.
+The clinical lock remains in place. HAPI checks a supplied version before the prepatch hook. For PUT and PATCH the interceptor pins HAPI to the current version under the lock and independently enforces the client's original condition against that snapshot. Policy denial returns 403 and an authorized stale write returns 412. Missing and deleted targets return generic 403 outcomes. HAPI 8.12 omits the PATCH ETag, so the interceptor supplies it from the verified stored version.
 
-Additional isolated HTTP checks found that stale PATCH and PUT returned 409 before their authorization hooks in all three modes. A nurse PATCH without `If-Match` reached policy and returned 403. Independent reads showed unchanged resources. Plain batch GETs reported `VREAD`. Missing targets returned 404 for direct and batch reads. A direct PUT to an absent Patient was refused, but administrator PUTs in a transaction and a batch created Patients (201, independently read back).
+Direct PUT fixtures now include the matching logical ID. Creation tests check the type, logical ID and version in the path of a native Location URL, including absolute URLs. No authorization or persistence assertions were relaxed.
 
-With the same Compose project and files, I ran `up -d --no-deps --force-recreate --wait --wait-timeout 300 hapi` for fresh fixtures, then `run --rm --no-deps tests -m unittest -v test_fhir.FhirWrites.test_version_and_forbidden_changes test_bundles.Bundles.test_response_rollback_and_if_match test_fhir.FhirWrites.test_required_fhir_fields test_fhir.FhirWrites.test_write_only`. Only the write-only test passed. The stale nurse PATCH expected 403 and the stale administrator transaction PUT expected 412. Both returned 409. An Observation without `status` returned 201 and a separate inspector GET confirmed it was stored.
+### Verification
 
-The experiment has yet to establish parity for DELETE, versioned reads, history, metadata, form search, includes, complete Bundle handling and concurrent access without the clinical lock. Production H4 migration has not started.
+`docker compose -p healthcare-abac-h4-direct -f compose.test.yaml run --rm --build tests` passed **84 tests** with fresh fixtures (22 FHIR versions and five DICOM instances). The five TypeScript and 79 Python tests include the original 72 regressions and 12 new direct FHIR tests. The new cases cover independent history and metadata decisions, stale and missing targets, JSON Patch, malformed requests, no-ops, rollback when HAPI retains an omitted tag, and failure during response authorization. The retained-tag test confirmed a 409 and unchanged stored content and version.
+
+In the same project, `run --rm --no-deps tests -c "from run import wait_ready, check_fresh_data; wait_ready(); check_fresh_data()"` restarted both clinical containers and verified the original 22 FHIR versions and five DICOM instances again.
+
+### Remaining work
+
+- Phase 4 will replace the search and history-list branch of `FhirInterceptor.legacy`. Phase 5 will replace the root Bundle branch, `Bundles`, the remaining `Interactions` dispatcher and its JSON Patch execution, and the Bundle-only thread-local write tracking. The experimental paging and transaction adapters are not installed.
+- The strict R4 parser is supplemented by required top-level element checks. Full profile validation, XML and FHIRPath Patch remain outside the supported interface. JSON Patch cannot replace the root or resource identity.
+- Clinical requests remain serialized. FHIR and Orthanc reads are independent. Membership changes cannot revoke transfers already underway.
+
+### Implementation size
+
+Physical lines including comments and blanks, counted from the working tree. Test support includes the isolated Compose file, all of `tests/` and the TypeScript test. The separate H4 experiment (1,121 lines) and generated npm lockfile (1,485 lines) are excluded from the total.
+
+| Component | Lines |
+| --- | ---: |
+| HAPI Java | 1,578 |
+| ABAC TypeScript | 444 |
+| Orthanc Python and C | 498 |
+| SAPL policies | 79 |
+| Build and configuration | 266 |
+| Tests, demo and test support | 1,988 |
+| Documentation including the specification | 388 |
+| Total | 5,241 |

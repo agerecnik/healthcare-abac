@@ -12,6 +12,7 @@ import static healthcare.Authorization.*;
 @Component
 public class WriteChecks {
     private final Storage storage;
+    // Only the old Bundle executor invokes DAOs without a clinical RequestDetails.
     private final ThreadLocal<Expected> active = new ThreadLocal<>();
 
     static class Expected {
@@ -30,6 +31,32 @@ public class WriteChecks {
     WriteChecks(Storage storage, IInterceptorService interceptors) {
         this.storage = storage;
         interceptors.registerInterceptor(this);
+    }
+
+    static String etag(ObjectNode resource) {
+        return "W/\"" + resource.at("/meta/versionId").asText() + "\"";
+    }
+
+    static Expected authorize(Authorization auth, String action, ObjectNode current,
+                              ObjectNode proposed, String ifMatch) {
+        boolean matched = current != null && etag(current).equals(ifMatch);
+        var resource = current == null ? json.createObjectNode() : target(current);
+        var context = json.createObjectNode().put("versionMatched", matched);
+        if (proposed != null) {
+            String type = proposed.path("resourceType").asText();
+            resource.put("resourceType", type);
+            resource.set("proposedResource", select(proposed, config.path("fields").path(type)));
+            if (current != null) {
+                context.set("changedPaths", Changes.between(current, proposed));
+            }
+        }
+        if (!auth.allowed(action, resource, context)) {
+            throw new Refused(403);
+        }
+        if (ifMatch != null && !matched) {
+            throw new Refused(412);
+        }
+        return new Expected(action, current, proposed);
     }
 
     void begin(Expected change) {
@@ -57,9 +84,12 @@ public class WriteChecks {
 
     private void check(String action, IBaseResource previous, IBaseResource next) {
         var change = active.get();
-        if (change == null) {
-            return;
+        if (change != null) {
+            check(change, action, previous, next);
         }
+    }
+
+    void check(Expected change, String action, IBaseResource previous, IBaseResource next) {
         if (!change.action.equals(action) || change.checked) {
             throw new Refused(409);
         }
@@ -78,7 +108,7 @@ public class WriteChecks {
 
     static void verify(Expected change, ObjectNode stored) {
         var actual = Changes.effective(stored);
-        if (change.current == null) {
+        if (change.current == null && !change.proposed.has("id")) {
             actual.remove("id");
         }
         if (!actual.equals(Changes.effective(change.proposed))) {

@@ -1,5 +1,6 @@
 package healthcare;
 
+import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -16,10 +17,11 @@ import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
-class Refused extends RuntimeException {
+class Refused extends BaseServerResponseException {
     final int status;
 
     Refused(int status) {
+        super(status, "FHIR request refused");
         this.status = status;
     }
 }

@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static healthcare.Authorization.*;
+import static healthcare.WriteChecks.etag;
 
 record Result(int status, JsonNode body, String location, String etag) {
     Result(int status, JsonNode body) {
@@ -17,6 +18,7 @@ record Result(int status, JsonNode body, String location, String etag) {
 
 @Component
 class Interactions {
+    // Temporary dispatcher for search, history lists and Bundle entries only.
     private final Storage storage;
     private final Results results;
     private final WriteChecks checks;
@@ -30,7 +32,7 @@ class Interactions {
     }
 
     Result execute(Authorization auth, String method, String path, JsonNode body,
-                                String ifMatch, boolean representation) {
+                   String ifMatch, boolean representation) {
         if (method.equals("GET")) {
             return results.get(auth, path);
         }
@@ -49,18 +51,6 @@ class Interactions {
         return transactions.execute(status -> write(auth, method, type, id, body, ifMatch, representation));
     }
 
-    private ObjectNode existing(String type, String id) {
-        var row = storage.read(type, id);
-        if (row == null) {
-            throw new Refused(403);
-        }
-        return row;
-    }
-
-    static String etag(JsonNode row) {
-        return "W/\"" + row.at("/meta/versionId").asText() + "\"";
-    }
-
     private Result write(Authorization auth, String method, String type, String id, JsonNode body,
                          String ifMatch, boolean representation) {
         String action = switch (method) {
@@ -69,29 +59,16 @@ class Interactions {
             case "DELETE" -> "delete";
             default -> throw new Refused(403);
         };
-        var current = id == null ? null : existing(type, id);
-        boolean matched = ifMatch != null && current != null && ifMatch.equals(etag(current));
-        var resource = current == null ? json.createObjectNode().put("resourceType", type) : target(current);
-        var context = json.createObjectNode().put("versionMatched", matched);
+        var current = id == null ? null : storage.existing(type, id);
         ObjectNode proposed = null;
         if (!action.equals("delete")) {
             // A patch can test or copy stored values before its effective changes are known.
             if (method.equals("PATCH")) {
-                auth.require("read", resource);
+                auth.require("read", target(current));
             }
             proposed = proposal(type, id, method, current, body);
-            resource.set("proposedResource", select(proposed, config.path("fields").path(type)));
-            if (current != null) {
-                context.set("changedPaths", Changes.between(current, proposed));
-            }
         }
-        if (!auth.allowed(action, resource, context)) {
-            throw new Refused(403);
-        }
-        if (ifMatch != null && !matched) {
-            throw new Refused(412);
-        }
-        var change = new WriteChecks.Expected(action, current, proposed);
+        var change = WriteChecks.authorize(auth, action, current, proposed, ifMatch);
         var dao = storage.dao(type);
         var version = current == null ? null : current.at("/meta/versionId").asText();
         checks.begin(change);
@@ -112,7 +89,7 @@ class Interactions {
                 throw new Refused(409);
             }
             String storedId = outcome.getId().getIdPart();
-            var stored = existing(type, storedId);
+            var stored = storage.existing(type, storedId);
             WriteChecks.verify(change, stored);
             boolean disclose = representation && auth.allowed("read", target(stored), json.createObjectNode());
             return new Result(current == null ? 201 : 200, disclose ? stored : null,

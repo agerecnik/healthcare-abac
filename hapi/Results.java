@@ -75,7 +75,7 @@ class Results {
             }
         }
         auth.require("read", target(current));
-        return new Result(200, current, null, Interactions.etag(current));
+        return new Result(200, current, null, WriteChecks.etag(current));
     }
 
     private Result page(Authorization auth, String path, String query, String type, String id, boolean history) {
@@ -144,7 +144,7 @@ class Results {
                 if (history) {
                     entry.putObject("request").put("method", row.at("/meta/versionId").asText().equals("1") ? "POST" : "PUT")
                             .put("url", key(row, false));
-                    entry.putObject("response").put("status", "200").put("etag", Interactions.etag(row));
+                    entry.putObject("response").put("status", "200").put("etag", WriteChecks.etag(row));
                 } else {
                     entry.putObject("search").put("mode", "match");
                 }

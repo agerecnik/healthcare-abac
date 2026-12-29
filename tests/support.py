@@ -4,6 +4,7 @@ import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from client import token, fhir, dicomweb
 from fixtures import ROOT
@@ -26,11 +27,15 @@ class ClinicalTest(unittest.TestCase):
         return json.loads(response[1])
 
     def update(self, path, row, user=None, method="PUT", **headers):
+        if method == "PUT" and "id" not in row:
+            row = {**row, "id": path.rsplit("/", 1)[1]}
         return self.status(200, fhir(user or self.admin, path, method, row, **headers))
 
     def create(self, data, user=None):
         response = self.status(201, fhir(user or self.admin, "/" + data["resourceType"], "POST", data))
-        path = response[2]["Location"].removeprefix("/fhir").split("/_history")[0]
+        location = urlsplit(response[2]["Location"]).path
+        self.assertRegex(location, rf"^/fhir/{data['resourceType']}/[A-Za-z0-9.-]+/_history/[0-9]+$")
+        path = location.removeprefix("/fhir").split("/_history")[0]
         self.addCleanup(self.delete, path)
         return path
 

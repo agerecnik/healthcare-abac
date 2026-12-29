@@ -38,13 +38,17 @@ class Storage {
     Resource parse(JsonNode body) {
         var parsed = (Resource) fhir.newJsonParser().setParserErrorHandler(new StrictErrorHandler())
                 .parseResource(body.toString());
+        validate(parsed);
+        return parsed;
+    }
+
+    void validate(IBaseResource resource) {
         // The strict parser detects unknown fields but accepts missing mandatory ones.
-        for (var field : fhir.getResourceDefinition(parsed).getChildren()) {
-            if (field.getMin() > 0 && field.getAccessor().getValues(parsed).isEmpty()) {
+        for (var field : fhir.getResourceDefinition(resource).getChildren()) {
+            if (field.getMin() > 0 && field.getAccessor().getValues(resource).isEmpty()) {
                 throw new Refused(422);
             }
         }
-        return parsed;
     }
 
     ObjectNode encode(IBaseResource resource) {
@@ -62,6 +66,14 @@ class Storage {
         } catch (ResourceNotFoundException | ResourceGoneException e) {
             return null;
         }
+    }
+
+    ObjectNode existing(String type, String id) {
+        var row = read(type, id);
+        if (row == null) {
+            throw new Refused(403);
+        }
+        return row;
     }
 
     List<ObjectNode> search(String type, Map<String, List<String>> filters) {
