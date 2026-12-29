@@ -1,6 +1,7 @@
 import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
 from client import FHIR, fhir, request, token
 from fixtures import observation, reference
@@ -29,17 +30,27 @@ def matches(result):
     return [item["resource"]["id"] for item in result.get("entry", []) if item["search"]["mode"] == "match"]
 
 
+def next_page(result):
+    links = [item["url"] for item in result.get("link", []) if item["relation"] == "next"]
+    if not links:
+        return None
+    link, = links
+    url = urlsplit(link)
+    return url.path.removeprefix("/fhir") + "?" + url.query
+
+
 class FhirReads(ClinicalTest):
     def test_history_continuation_rechecks_membership(self):
         path = self.create(observation("a"))
         self.update(path, {**observation("a"), "status": "corrected"})
         first = self.read(path + "/_history?_count=1", self.nancy)
-        link = first["link"][0]["url"].removeprefix("/fhir")
+        link = next_page(first)
+        self.assertIsNotNone(link)
         self.status(403, fhir(self.alice, link))
         with self.change("/CareTeam/a", remove("nancy")):
             page = self.read(link, self.nancy)
             self.assertNotIn("entry", page)
-            self.assertNotIn("link", page)
+            self.assertIsNone(next_page(page))
         self.assertEqual(len(self.read(link, self.nancy)["entry"]), 1)
 
     def test_patient_permissions(self):
@@ -85,13 +96,15 @@ class FhirReads(ClinicalTest):
     def test_paging(self):
         first = self.read("/Patient?_count=1", self.bob)
         self.assertNotIn("total", first)
-        path = first["link"][0]["url"].removeprefix("/fhir")
+        path = next_page(first)
+        self.assertIsNotNone(path)
         self.status(403, fhir(self.alice, path))
         self.status(403, fhir(self.bob, path + "&_count=2"))
         second = self.read(path, self.bob)
         self.assertEqual(sorted(matches(first) + matches(second)), ["a", "b"])
-        self.assertNotIn("link", second)
-        self.assertNotIn("link", self.read("/Patient?_count=1", self.nancy))
+        self.assertNotIn("total", second)
+        self.assertIsNone(next_page(second))
+        self.assertIsNone(next_page(self.read("/Patient?_count=1", self.nancy)))
         if matches(second) == ["a"]:
             revoke = self.change("/PractitionerRole/bob", lambda row: row.update(active=False))
         else:

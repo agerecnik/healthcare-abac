@@ -61,8 +61,12 @@ public class DirectAuthorization {
         if (auth == null) {
             throw new Refused(403);
         }
-        checkRoute(request, http);
         requireJson(request);
+        if (AuthorizedPages.handles(request)) {
+            AuthorizedPages.start(request, http, auth);
+            return true;
+        }
+        checkRoute(request, http);
         var prefer = request.getHeaders("Prefer");
         if (!prefer.isEmpty() && !prefer.equals(List.of("return=minimal"))
                 && !prefer.equals(List.of("return=representation"))) {
@@ -97,7 +101,7 @@ public class DirectAuthorization {
     private static void checkRoute(RequestDetails request, HttpServletRequest http) {
         var operation = request.getRestOperationType();
         String type = request.getResourceName();
-        if (operation == null || type == null || !request.getParameters().isEmpty()) {
+        if (operation == null || type == null || http.getQueryString() != null || !request.getParameters().isEmpty()) {
             throw new Refused(403);
         }
         String id = request.getId() == null ? null : request.getId().getIdPart();
@@ -248,6 +252,10 @@ public class DirectAuthorization {
 
     @Hook(STORAGE_PREACCESS_RESOURCES)
     public void access(RequestDetails request, IPreResourceAccessDetails details) {
+        if (AuthorizedPages.handles(request)) {
+            // The provider must authorize candidates before selecting the page.
+            return;
+        }
         var call = call(request);
         if (details.size() != 1) {
             throw new Refused(403);
@@ -288,6 +296,10 @@ public class DirectAuthorization {
     public boolean outgoing(RequestDetails request, ResponseDetails response) {
         var resource = response.getResponseResource();
         if (response.getResponseCode() >= 400) {
+            return true;
+        }
+        if (AuthorizedPages.handles(request)) {
+            AuthorizedPages.verify(request, resource);
             return true;
         }
         var call = call(request);

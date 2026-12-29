@@ -78,6 +78,14 @@ class Bundles(ClinicalTest):
         self.assertEqual(self.read(observation_path)["subject"], reference(patient_path[1:]))
 
     def test_no_self_assignment_or_clinical_administration(self):
+        def snapshot(url):
+            result = self.read("/" + url)
+            if result["resourceType"] == "Bundle":
+                # HAPI generates a fresh search Bundle. Compare every entry, including resource versions.
+                self.assertEqual(result["type"], "searchset")
+                del result["id"], result["meta"]["lastUpdated"]
+            return result
+
         for user, name in [(self.alice, "alice"), (self.nancy, "nancy")]:
             practitioner = self.read("/Practitioner/" + name)
             patient = self.read("/Patient/a")
@@ -96,11 +104,11 @@ class Bundles(ClinicalTest):
             ]
             for item in attempts:
                 url = item["request"]["url"]
-                original = self.read("/" + url)
+                original = snapshot(url)
                 self.status(403, fhir(user, "/" + url, item["request"]["method"], item.get("resource")))
-                self.assertEqual(self.read("/" + url), original)
+                self.assertEqual(snapshot(url), original)
                 self.status(403, bundle(user, [item]))
-                self.assertEqual(self.read("/" + url), original)
+                self.assertEqual(snapshot(url), original)
             self.assertEqual(self.read("/Patient/a"), patient)
             self.assertEqual(self.read("/CareTeam/b"), team)
             self.assertEqual(self.read("/Observation/a"), before)

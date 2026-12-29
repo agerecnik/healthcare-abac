@@ -18,14 +18,14 @@ record Result(int status, JsonNode body, String location, String etag) {
 
 @Component
 class Interactions {
-    // Temporary dispatcher for search, history lists and Bundle entries only.
+    // Temporary dispatcher for the root Bundle and its entries.
     private final Storage storage;
-    private final Results results;
+    private final BundleReads reads;
     private final WriteChecks checks;
     private final TransactionTemplate transactions;
 
-    Interactions(Storage storage, WriteChecks checks, TransactionTemplate transactions, Results results) {
-        this.results = results;
+    Interactions(Storage storage, WriteChecks checks, TransactionTemplate transactions, BundleReads reads) {
+        this.reads = reads;
         this.storage = storage;
         this.checks = checks;
         this.transactions = transactions;
@@ -34,7 +34,7 @@ class Interactions {
     Result execute(Authorization auth, String method, String path, JsonNode body,
                    String ifMatch, boolean representation) {
         if (method.equals("GET")) {
-            return results.get(auth, path);
+            return reads.get(auth, path);
         }
         if (method.equals("POST") && (path.isEmpty() || path.equals("/")) && ifMatch == null) {
             return new Bundles(this, transactions).process(auth, body, representation);

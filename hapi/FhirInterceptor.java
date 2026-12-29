@@ -3,12 +3,13 @@ package healthcare;
 import ca.uhn.fhir.parser.StrictErrorHandler;
 import ca.uhn.fhir.rest.api.PreferReturnEnum;
 import ca.uhn.fhir.rest.server.RestfulServer;
-import com.fasterxml.jackson.databind.JsonNode;
+import ca.uhn.fhir.util.UrlUtil;
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -20,10 +21,12 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
@@ -37,6 +40,7 @@ public class FhirInterceptor implements Filter {
     @Autowired @Lazy Interactions interactions;
     @Autowired private ObjectProvider<RestfulServer> servers;
     @Autowired @Lazy WriteChecks checks;
+    @Autowired private ObjectProvider<AuthorizedPages> pages;
     private final Semaphore clinical = new Semaphore(12);
     private final ReentrantLock clinicalLock = new ReentrantLock(true);
     private volatile boolean ready;
@@ -51,6 +55,7 @@ public class FhirInterceptor implements Filter {
             Files.createFile(marker);
         }
         var server = servers.getObject();
+        server.setPagingProvider(pages.getObject().paging);
         server.setDefaultPreferReturn(PreferReturnEnum.MINIMAL);
         server.getFhirContext().setParserErrorHandler(new StrictErrorHandler());
         server.getFhirContext().getParserOptions().setStripVersionsFromReferences(false);
@@ -86,8 +91,12 @@ public class FhirInterceptor implements Filter {
                 return;
             }
             if ((!path.startsWith("/fhir/") && !path.equals("/fhir"))
-                    || http.getQueryString() != null && !http.getMethod().equals("GET")) {
+                    || http.getQueryString() != null && !http.getMethod().equals("GET")
+                    || !List.of("GET", "POST", "PUT", "DELETE", "PATCH").contains(http.getMethod())) {
                 throw new Refused(403);
+            }
+            if (http.getQueryString() != null && http.getQueryString().length() > 4096) {
+                throw new Refused(400);
             }
             for (var header : List.of("X-HTTP-Method-Override", "X-Method-Override", "If-None-Exist",
                     "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "Range", "Content-Encoding",
@@ -108,13 +117,12 @@ public class FhirInterceptor implements Filter {
                 if (!clinicalLock.tryLock(15, TimeUnit.SECONDS)) {
                     throw new Refused(503);
                 }
-                if (!legacy(http, reply, auth, path.substring(5))) {
-                    if (http.getQueryString() != null || !List.of("GET", "POST", "PUT", "DELETE", "PATCH")
-                            .contains(http.getMethod())) {
-                        throw new Refused(403);
-                    }
+                if ("POST".equals(http.getMethod()) && (path.equals("/fhir") || path.equals("/fhir/"))) {
+                    bundle(http, reply, auth);
+                } else {
                     http.setAttribute(Authorization.class.getName(), auth);
-                    chain.doFilter(request, response);
+                    boolean form = "POST".equals(http.getMethod()) && path.endsWith("/_search");
+                    chain.doFilter(form ? searchForm(http) : http, response);
                 }
                 reply.flushBuffer();
             } finally {
@@ -140,36 +148,32 @@ public class FhirInterceptor implements Filter {
         }
     }
 
-    // Remove search and history lists in phase 4 and the root Bundle endpoint in phase 5.
-    private boolean legacy(HttpServletRequest http, HttpServletResponse reply, Authorization auth, String path)
-            throws IOException {
-        String method = http.getMethod();
-        JsonNode data = null;
-        if ("GET".equals(method) && (path.matches("/[A-Z][A-Za-z0-9]*") || path.endsWith("/_history"))) {
-            if (http.getQueryString() != null) {
-                path += "?" + http.getQueryString();
-            }
-        } else if ("POST".equals(method) && path.matches("/[A-Z][A-Za-z0-9]*/_search")) {
-            if (!contentType(http).equals("application/x-www-form-urlencoded")) {
-                throw new Refused(415);
-            }
-            method = "GET";
-            path = path.substring(0, path.lastIndexOf('/')) + "?" +
-                    new String(body(http, 4096), java.nio.charset.StandardCharsets.UTF_8);
-        } else if ("POST".equals(method) && (path.isEmpty() || path.equals("/"))) {
-            if (!List.of("application/json", "application/fhir+json").contains(contentType(http))) {
-                throw new Refused(415);
-            }
-            data = json.readTree(body(http, 1024 * 1024));
-        } else {
-            return false;
+    // Bound the bytes before servlet form parsing, including requests without Content-Length.
+    private static HttpServletRequest searchForm(HttpServletRequest http) throws IOException {
+        if (!contentType(http).equals("application/x-www-form-urlencoded")) {
+            throw new Refused(415);
         }
-        var result = interactions.execute(auth, method, path, data, http.getHeader("If-Match"),
+        var params = UrlUtil.parseQueryString(new String(body(http, 4096), StandardCharsets.UTF_8));
+        return new HttpServletRequestWrapper(http) {
+            @Override
+            public Map<String, String[]> getParameterMap() {
+                return params;
+            }
+        };
+    }
+
+    // Phase 5 will move the root Bundle endpoint to HAPI.
+    private void bundle(HttpServletRequest http, HttpServletResponse reply, Authorization auth)
+            throws IOException {
+        if (!List.of("application/json", "application/fhir+json").contains(contentType(http))) {
+            throw new Refused(415);
+        }
+        var data = json.readTree(body(http, 1024 * 1024));
+        var result = interactions.execute(auth, "POST", "", data, http.getHeader("If-Match"),
                 "return=representation".equals(http.getHeader("Prefer")));
         reply.setStatus(result.status());
         reply.setContentType("application/fhir+json");
         reply.getWriter().write(result.body().toString());
-        return true;
     }
 
     static String contentType(HttpServletRequest http) {

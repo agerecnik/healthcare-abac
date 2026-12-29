@@ -88,27 +88,6 @@ class Storage {
         return rows.stream().map(this::encode).toList();
     }
 
-    List<ObjectNode> includes(String type, String id, List<String> forward, List<String> reverse) {
-        var parameters = new SearchParameterMap().setLoadSynchronousUpTo(501);
-        var dao = dao(type);
-        dao.translateRawParameters(Map.of("_id", List.of(id)), parameters);
-        if (forward != null) {
-            for (var include : forward) {
-                parameters.addInclude(new ca.uhn.fhir.model.api.Include(include));
-            }
-        }
-        if (reverse != null) {
-            for (var include : reverse) {
-                parameters.addRevInclude(new ca.uhn.fhir.model.api.Include(include));
-            }
-        }
-        var rows = dao.search(parameters, new SystemRequestDetails()).getResources(0, 501);
-        if (rows.size() > 500) {
-            throw new Refused(503);
-        }
-        return rows.stream().map(this::encode).toList();
-    }
-
     JsonNode attributes(JsonNode request) {
         var lookup = config.path("lookups").path(request.path("name").asText());
         var type = lookup.path("type").asText();
