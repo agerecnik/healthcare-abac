@@ -1,0 +1,76 @@
+# Healthcare ABAC
+
+Use Docker with Linux containers and Docker Compose v2 (tested with v2.31.0-desktop.2). Run these commands from the repository root in PowerShell or Bash. Allow several minutes for the first build and HAPI startup. The two stacks were tested together with 3.75 GiB available to Docker. All data is synthetic.
+
+## Run the demo
+
+```sh
+docker compose up -d --build --wait
+docker compose run --rm --build demo
+```
+
+Alice is a clinician at Hospital A and belongs to Patient A's CareTeam. The demo prints expected and actual HTTP statuses. Patient A and MR study A should return 200. Patient B and MR study B should return 403. A mismatch fails the command.
+
+## Run all tests
+
+```sh
+docker compose -p healthcare-abac-tests -f compose.test.yaml run --rm --build tests
+```
+
+This builds and starts a separate stack with no published ports. It runs TypeScript and Python unit tests, real SAPL policies and HTTP tests, including a same-token CareTeam removal and restoration, storage inspection, rollback and simulated dependency failures. The command ends with `OK` or exits nonzero.
+
+Run one suite at a time per test project. The test project has its own credentials and writable policy copy. HAPI and Orthanc use temporary storage in this project only. Test health checks restart reused clinical containers when necessary. The runner verifies the starting FHIR history and instance counts on every run, including after an interruption.
+
+## Inspect and stop
+
+```sh
+docker compose ps
+docker compose logs --tail 100
+docker compose down
+docker compose -p healthcare-abac-tests -f compose.test.yaml down -v
+```
+
+Normal shutdown retains demo data and credentials. The last command deletes **only the separate test project's volumes**.
+
+## Try a request
+
+Only Keycloak is published, at [localhost:8180](http://localhost:8180/realms/healthcare/account/). Print the generated local human login with `docker compose run --rm demo demo.py login`. The public `clinical` client uses authorization code with S256 PKCE, issuer `http://localhost:8180/realms/healthcare` and redirect URI `http://localhost:8180/realms/healthcare/account/`. For scripted requests the demo obtains a short-lived access token from the local `automation` client and sends it as a bearer token.
+
+```sh
+docker compose run --rm demo demo.py bob fhir "/Patient?_count=1"
+docker compose run --rm demo demo.py nancy fhir /Observation/a
+docker compose run --rm demo demo.py alice dicom "/studies?limit=1"
+```
+
+Use a path relative to `http://hapi:8080/fhir` or `http://orthanc:8042/dicom-web`. Other accounts include `admin` and `visitor`. Bob can read A through Hospital A and B through his CareTeam. Only B's images are available to him.
+
+## Change a policy
+
+Try `docker compose run --rm demo demo.py nancy fhir /Organization/hospital-a` (403). Save the following as `policies/organization.sapl`. The configured fields already include Organization.active.
+
+```sapl
+policy "Nurses read active organizations"
+permit
+    action == "fhir.read";
+    resource.resourceType == "Organization";
+    "nurse" in subject.roles;
+    resource.currentResource.active == true;
+```
+
+SAPL watches the mounted directory. Wait a few seconds and repeat the request (200). Remove the file and repeat the request to verify denial (403). Keep the sample policies unmodified when running the acceptance tests. Edit `config/attributes.json` for field paths, named searches, additional tags and archive issuer mappings. Restart HAPI, Orthanc and ABAC after configuration changes.
+
+For a second example, see `tests/condition.sapl`. The test installs this rule temporarily and uses the configured Condition subject and paired clinical status codings. It verifies direct reads, filtered search, membership removal and policy removal. Neither test rule is enabled in the demo.
+
+## How decisions work
+
+HAPI and Orthanc authenticate before clinical processing. Each decision sends `POST /v1/authorize` to ABAC with the original bearer token, `X-Server`, `X-Server-Key` and JSON containing `requestId`, `action`, `resource` and optional `context`. A page can supply a private `scope` for lookup reuse. Transactions identify pending writes. Only HTTP 200 with exactly the same `requestId` and `decision` equal to `PERMIT` grants access. ABAC calls the [SAPL decision API](https://sapl.io/docs/4.1.4/6_1_HTTPApi/) on a private network. SAPL requests attributes on demand through a single-decision URL. Separate Keycloak reader clients access only the configured lookup endpoints. A named lookup can take a `source` path such as `resource.currentResource.subject.reference`. The lookup returns selected fields for a local read or a configured search.
+
+FHIR accepts R4 JSON and JSON Patch. Use `If-Match: W/"version"` for restricted writes. JSON Patch requires read access to the current resource before operations can inspect its values. A write-only client can submit a PUT. A Bundle PATCH uses a Binary containing base64 JSON Patch. XML and FHIRPath Patch are closed. Use relative local references such as `Patient/a`. An explicitly inactive Practitioner cannot establish membership or affiliation. Date-only periods use UTC and include the entire end date.
+
+Responses are bounded to 500 candidates, 100 matches and 500 include candidates per FHIR page, and 50 Bundle entries. Clinical requests use a 30-second budget. HAPI limits decision calls to 1,500 and each lookup scope to 256 distinct FHIR lookups.
+
+DICOMweb uses DICOM JSON and native multipart retrieval. A small Orthanc SDK hook preserves repeated `includefield` values before Python converts query parameters to a dictionary. Query and retrieval buffers are bounded to 64 MiB. Queries can inspect 2,000 instances in total. STOW checks up to 100 parts and 2,000 stored-instance comparisons. Excess parts fail individually. Mixed outcomes return 202. An entirely denied upload returns 403, a conflict returns 409 and evaluation failure returns 503.
+
+This is a single-server development setup. Local writes are serialized. FHIR and archive reads use independent transactions. Access is checked for each request and cannot revoke a transfer already underway. Token roles remain valid until expiry. A concurrent change can affect the next request.
+
+If startup fails, check `docker compose ps -a` and `docker compose logs --tail 100`. Free port 8180, check that Docker is running Linux containers and allow memory for both JVM stacks. Re-run the first command after fixing startup. If an isolated test run was interrupted, rerun it or use the test-only cleanup command above.
