@@ -1,0 +1,25 @@
+services:
+  hapi:
+    build:
+      context: .
+      dockerfile: experiments/h4/Dockerfile
+    restart: "no"
+    environment:
+      HAPI_FHIR_CUSTOMINTERCEPTORCLASSES: healthcare.NativeHooks
+      HAPI_FHIR_BUNDLEBATCHPOOLSIZE: "1"
+      HAPI_FHIR_BUNDLEBATCHPOOLMAXSIZE: "1"
+    healthcheck:
+      test: ["CMD", "java", "-cp", "/app/extra-classes/h4.jar", "healthcare.Health"]
+
+  tests:
+    profiles: [test]
+    build: ./tests
+    command: probe.py
+    depends_on:
+      abac: {condition: service_healthy}
+      hapi: {condition: service_healthy}
+    volumes:
+      - client-data:/client-data:ro
+      - test-policies:/policies
+      - faults:/faults
+      - ./experiments/h4/probe.py:/client/probe.py:ro
