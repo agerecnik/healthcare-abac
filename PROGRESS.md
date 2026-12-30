@@ -80,7 +80,7 @@ The production HAPI image and separate H4 experiment built successfully. The exp
 - HAPI must parse the whole request before per-entry batch handling. Invalid Bundle structure can reject the request. Transactions reject repeated writes to one existing target. A pending change conservatively blocks external lookups for the affected type unless the lookup only checks existence and the write is an update. This can reject transactions involving unrelated resources of the same type.
 - Searches support basic parameters, one-hop named includes and reverse includes. History supports `_count`. Pages reflect live data and policy changes. Continuations are local to the server and token, expire or can be evicted, and must be followed with GET. Each request scans up to 500 candidates plus a lookahead for overflow. Filtering and current-version checks can exhaust the time or lookup budget before that limit.
 - The strict R4 parser is supplemented by required top-level element checks. Full profile validation, XML and FHIRPath Patch remain outside the supported interface. JSON Patch cannot replace the root or resource identity.
-- Clinical requests remain serialized. FHIR and Orthanc reads are independent. Membership changes cannot revoke transfers already underway. Database capacity for concurrent reads and callbacks, and simultaneous use of the same paging cursor, remain for Phase 6 preparation. The retry test covers repeated preparation before execution. It does not simulate a database failure after a write.
+- Clinical requests were serialized at this milestone. FHIR and Orthanc reads are independent. Membership changes cannot revoke transfers already underway. The retry test covers repeated preparation before execution. It does not simulate a database failure after a write. See [Phase 6A](#h4-phase-6a) for the experiments and [Phase 6B](#h4-phase-6b) for the implemented limits.
 
 ### Implementation size
 
@@ -96,3 +96,101 @@ Physical lines including comments and blanks, counted from the working tree. Pro
 | Tests, demo and test support | 2,587 |
 | Documentation including the specification | 459 |
 | Total | 6,226 |
+
+## H4 Phase 6A
+
+**Experimental only.** [Reproduction steps and probes](experiments/phase6a/README.md) use the existing isolated test stack, synthetic fixtures and a disposable copy of the HAPI 8.12.0 integration. No production code, policy, timeout, dependency or regression test changed. The main implementation still serialized clinical requests at this milestone.
+
+### Runtime and request budgets
+
+- The running HAPI process reported HikariCP 5.1.0 with 10 maximum connections, 10 minimum idle and a 30 s acquisition timeout against file-backed H2 on test tmpfs. Tomcat 10.1.59 reported 10 core and 200 maximum worker threads, 8,192 connections and an accept backlog of 100. The HAPI JVM saw two processors and a 520 MiB maximum heap. Docker reported eight logical CPUs and 3.75 GiB RAM.
+- [FhirRequestFilter](hapi/FhirRequestFilter.java) authenticated before its 12-slot, fail-fast clinical semaphore. Its fair mutex had a 15 s timed acquisition and covered response flushing. In the experiment a fair `ReentrantReadWriteLock` shared GET and form POST search. Other clinical requests took the exclusive side, including read-only batches and transactions. The authenticated private attribute endpoint bypassed both gates in both modes.
+- [Authorization](hapi/Authorization.java) starts the 30 s budget before authentication. Up to 1,500 ABAC calls including authentication are shared across the whole request and its Bundle entries. Lock waiting consumes elapsed time. Each outbound call uses at most 10 s or the remaining budget, with a 2 s connect timeout. The budget is checked at calls and does not forcibly cancel HAPI, database work or socket writes. Each private callback is another HTTP request with its own authentication, worker and database access. ABAC gives a reader call 3 s and a SAPL call 7.5 s. A pool wait can outlive those calls.
+
+### Warm comparison
+
+One application stack ran on the development laptop. Both modes used identical instrumentation, fixture data, proxy, SAPL policies and admission settings in the same JVM. No builds ran during measurement. Each mode and load level had eight warm-up reads, then two 24-request windows in opposite mode order. All 384 timed requests were nurse GETs of `Patient/a` with membership checks. Each generated three private attribute requests and five HAPI-to-ABAC calls including callback authentication. Each response was checked for the expected Patient. [Per-window measurements](experiments/phase6a/measurements.csv) include JVM CPU, heap and lock queue samples.
+
+| Lock | Clients | Requests/s | Median ms | p95 ms | Errors / 48 | Peak active DB | Peak DB waiters | Peak busy HTTP workers |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mutex | 1 | 3.24 | 215.5 | 798.5 | 0 | 2 | 0 | 3 |
+| Shared | 1 | 3.42 | 243.1 | 508.6 | 0 | 3 | 0 | 2 |
+| Mutex | 2 | 4.81 | 383.8 | 557.8 | 0 | 2 | 0 | 3 |
+| Shared | 2 | 7.84 | 252.0 | 402.4 | 0 | 4 | 0 | 4 |
+| Mutex | 4 | 5.31 | 757.6 | 863.5 | 0 | 3 | 0 | 5 |
+| Shared | 4 | 9.49 | 312.3 | 873.5 | 0 | 7 | 0 | 8 |
+| Mutex | 8 | 4.87 | 1,409.7 | 2,081.8 | 0 | 2 | 0 | 9 |
+| Shared | 8 | 16.38 | 377.5 | 771.2 | 0 | 10 | 2 | 16 |
+
+The application sampler ran approximately every 20 ms. Across 23 Docker snapshots during the measurement period, the six long-lived services peaked together at 1,705 MiB and 360% CPU (100% is one logical CPU). Individual sampled peaks in MiB and CPU were HAPI 829 / 211%, SAPL 337 / 172%, ABAC 92 / 87%, Keycloak 398 / 35%, Orthanc 51 / 43% and the test proxy 19 / 36%. There were no OOM kills or unplanned service restarts. These samples exclude the client, Docker overhead and the host. Docker sampling was intermittent. The short runs varied substantially, including 12.53 and 23.66 requests/s in the two eight-reader shared windows. The four-reader p95 did not improve. These results describe this laptop and workload only.
+
+### Functional probes
+
+- At the storage pre-access hook, 1, 2, 4 and 8 shared readers held the corresponding number of database connections at once. Under the mutex only one reached the hook and seven waited at load eight. An independent CareTeam callback completed in each case. At eight shared readers the remaining two connections served the callbacks, with intermittent contention. Peak sampled pool waiters after synchronized release were ten on the first run and zero on the repeat. This count covers the entire pool, including background work. In two controlled boundary checks ten administrator reads held all ten connections. A private callback was active on an eleventh worker with a Hikari waiter and progressed after one read was released. This demonstrated pool starvation risk without forcing dependency timeouts or testing an actual deadlock.
+- Concurrent GET and form searches returned different authorized Observations and Patient includes to two users. Two reverse-include requests and three forward-include requests simultaneously replayed their respective continuation. Owner results and replay matched, with no total or extra next link. A different token received 403. The cursor cache is separate from the lookup cache. [AuthorizedPages](hapi/AuthorizedPages.java) binds up to 500 live continuations for 120 s to the original search and token fingerprint. Each replay uses a fresh lookup scope and its own copy of the seen IDs. Two simultaneous system-history continuations returned the same version and issued distinct, independently usable next links.
+- During two continuous nurse read streams, a queued CareTeam PUT acquired the lock before three later readers. Its 247 ms wait included an intentional hold. The streams completed four and five successful reads before denial. After removal the same token received 403, then 200 after restoration. In mixed transactions paused after nested writes, an independent reader saw the original committed membership and clinical reads stayed queued. A failed explicit read returned 403, preserved the original stored version and allowed the waiting nurse read. Successful commit returned the new CareTeam to the in-transaction GET, advanced storage once and denied the waiting read.
+- A read-only batch held the exclusive lock with 11 queued reads. A thirteenth clinical request returned 503 and a private callback returned 200. Interrupting a queued thread returned **400** through the existing exception mapping. Closing a client before the decision still led to server-side release. A failed team lookup and a stalled authorization returned 503 after 0.23 s and 10.03 s respectively. After each scenario all 12 slots and ten idle connections returned, with no lock or DB waiters or active callbacks, and another nurse read succeeded. Client disconnect did not establish immediate cancellation.
+- [LookupScopes](abac-service/src/lookup-scopes.ts) binds a scope to the server and token fingerprint, with 256 distinct FHIR lookups per scope. The 500-scope limit and fixed 30 s expiration are shared by FHIR pages and DICOM queries. After a quiet interval, 500 distinct scoped decisions through real ABAC and SAPL took 7.25 s at up to eight clients. The next scope and a real HAPI search returned 503 without results. Reuse by the same caller and unscoped authorization succeeded, another caller received 401 for that scope, and direct FHIR read succeeded. At 30.78 s the other caller could create that scope afresh and a HAPI search succeeded. The 500 requests measured creation of scopes directly at ABAC. Only the follow-up FHIR requests traversed HAPI. A sustained average above about 16.7 new scopes/s exceeds the retention capacity, and bursts can fill it sooner.
+
+### Regression verification
+
+**All 117 existing tests passed** in the isolated `healthcare-abac-phase6a` project. Eight TypeScript tests ran separately. After the probes, both clinical containers were recreated on fresh temporary storage. The shared-read flag was present. The runner verified 22 FHIR versions and five DICOM instances, then passed all 109 Python tests in 314.825 s. Afterwards HAPI reported all 12 slots free, ten idle connections, no lock holders or waiters and no active callbacks. The serialized comparison covered the capacity probes and benchmark. The full integration suite ran on the experimental shared model.
+
+### Phase 6A recommendation
+
+Use the fair read/write lock with the same scope through flush, the existing timed acquisition, independent callbacks and exclusive writes and Bundles. Start with **four concurrent clinical admissions** using the existing semaphore, keep Hikari at ten and leave HTTP workers, timeouts, decision budgets and cache limits unchanged. Four readers improved median latency and throughput without sampled pool waits. Eight filled the pool, and the current 12 slots can admit more readers than there are connections. The ten-reader demonstration isolates this application constraint even with spare HTTP workers. Avoid sizing from the fastest short window.
+
+The experiment kept 12 slots to compare like with like. A four-slot gate would reject the fifth simultaneous clinical arrival with 503, including a writer. Lock fairness protects admitted writers only. Verify this overload trade-off before adoption. The probes did not cover prolonged saturation, every mutable HAPI search parameter, large pages, simultaneous DICOM load, multiple server instances or another database. Keep the existing fresh authorization and independent page selection per replay. There is no demonstrated need for per-cursor locking in the tested cases.
+
+## H4 Phase 6B
+
+[FhirRequestFilter](hapi/FhirRequestFilter.java) now uses a fair `ReentrantReadWriteLock`. GET and form POST search share the lock. All writes, batches and transactions are exclusive, even when a Bundle contains only reads. The existing HAPI route and media checks still apply. The lock spans the HAPI chain through response flush. [Storage](hapi/Storage.java) retains `setBundleBatchPoolSize(1)` so individual batch entries remain serial.
+
+The former 12 clinical slots are split into **four for reads and eight for writes and Bundles**. Two fail-fast semaphores preserve the total bound and let a writer reach the fair queue with four active readers. Waiting requests count against their own group. A full group or a 15 s lock timeout returns 503. The filter handles interruption during lock acquisition as a cancelled request and returns 503. Private attribute callbacks still authenticate separately and bypass both semaphores and the lock.
+
+The change adds eight net production lines, all in the filter. No change to connection or worker settings, authorization budgets, timeouts, SAPL policies, Orthanc or dependencies was required.
+
+### Regression results
+
+**All 125 tests passed twice** in the isolated `healthcare-abac-phase6b` project using `compose.test.yaml`. Each run started with 22 FHIR versions and five DICOM instances. Eight TypeScript tests passed separately. The Python runs took 281.880 s initially and 288.616 s after the interrupt correction. Both passed all 109 previous test names plus eight new tests. The permanent tests synchronize through the existing [test proxy](tests/faults.py). Both runs used the regular test image without the experimental sampler.
+
+- [Admission and recovery](tests/test_clinical_concurrency.py) held four read decisions across users and versions. An extra read received 503. Of nine conditional CareTeam writes, eight were admitted and one received 503. One write succeeded and seven returned 412. Storage advanced exactly once. Read-only batches and transactions excluded clinical reads. Four concurrent metadata reads succeeded after a failed membership lookup and a disconnected client.
+- [Page isolation](tests/test_concurrent_pages.py) exercised overlapping GET and form searches and concurrent reuse of the same search and history links. Includes and reverse includes matched the caller's permissions. A different caller received 403. History skipped a hidden version and returned the expected original resource.
+- [Mixed transactions](tests/test_concurrent_transactions.py) paused explicit GET authorization after nested writes. A private lookup saw the old committed membership. After successful commit the explicit GET matched storage and the waiting nurse was denied. A failed explicit read rolled back the update, preserved the exact original resource and allowed the nurse to read with the same token.
+
+### Instrumented checks
+
+The [separate probe build](experiments/phase6a/README.md#phase-6b-final-configuration) observes the production lock and semaphores. The running HAPI process reported four read slots, eight exclusive slots, Hikari maximum and minimum idle of ten, a 30 s connection acquisition timeout, Tomcat core and maximum workers of ten and 200, two JVM processors and a 520 MiB heap. The 30 s authorization budget, 1,500 ABAC calls per request, 256 distinct lookups per scope and 500 scopes for 30 s remain unchanged.
+
+The first build restored the interrupt flag while handling an interrupted lock wait. The HTTP client observed a closed connection with no response. Ending the cancelled request at the servlet boundary without re-interrupting the Tomcat worker let the same probe receive a 503 OperationOutcome. The interrupted batch had released its exclusive slot while the original writer was still waiting.
+
+Four nurse reads parked at storage pre-access held four connections. A CareTeam PUT reached the fair queue and a private team lookup completed. On freeing one read slot, a later nurse read joined the queue behind the PUT. All four original reads succeeded, the PUT acquired the lock before the later read, and the same token then received 403. Restoring membership restored access. Two batch GETs reached pre-access in sequence on the same exclusive request thread. The mixed-transaction probe observed a queued clinical reader, the original committed membership on the private endpoint, and the correct permission after rollback and commit. Each scenario ended with 12 free slots, ten idle connections and no queued threads or active attribute callbacks.
+
+### Phase 6B measurements
+
+The same i7-7700HQ laptop with 8 GB RAM and a 3.75 GiB Docker VM ran one stack at a time. Builds finished before warm-up. The table shows two runs of the corrected filter, each with eight warm-up reads per level, two 24-request windows per level and 480 sustained reads at four clients. Each nurse GET of `Patient/a` used a fresh connection, real SAPL decisions and private callbacks. The original CareTeam participants had been restored after the transaction probes. Rates count successful responses over the entire interval. Latencies cover successful responses only. The [window data](experiments/phase6a/phase6b.csv) also record all-response timings, CPU and connection counts.
+
+| Clients | Run | HTTP 200 | HTTP 403 | HTTP 503 | Successes/s | Median ms | p95 ms | Peak DB / 10 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 48 | 0 | 0 | 4.04 | 217.5 | 515.9 | 2 |
+| 1 | 2 | 48 | 0 | 0 | 4.32 | 207.1 | 475.5 | 5 |
+| 2 | 1 | 48 | 0 | 0 | 6.39 | 293.1 | 499.1 | 4 |
+| 2 | 2 | 48 | 0 | 0 | 8.10 | 232.3 | 383.3 | 4 |
+| 4 | 1 | 48 | 0 | 0 | 8.23 | 383.8 | 1,157.9 | 7 |
+| 4 | 2 | 48 | 0 | 0 | 13.33 | 268.4 | 408.2 | 6 |
+| 8 | 1 | 24 | 0 | 24 | 4.38 | 483.1 | 2,021.2 | 7 |
+| 8 | 2 | 24 | 0 | 24 | 12.64 | 295.3 | 381.8 | 7 |
+| 4 sustained | 1 | 479 | 1 | 0 | 13.27 | 245.9 | 427.5 | 9 |
+| 4 sustained | 2 | 479 | 1 | 0 | 10.94 | 271.5 | 525.0 | 9 |
+
+At eight clients the extra requests received 503 after authentication. Their median latencies were 76.4 and 55.8 ms. The rejection fraction depends on arrival timing. At four clients the Phase 6A mutex measured 5.31 successful reads/s and 758 ms median. Both final short runs improved on those figures. Tail latency varied widely across runs.
+
+The sustained windows lasted 36.1 and 43.8 s with 1,440 and 1,438 attribute callbacks. Up to four callbacks ran together. The 20 ms sampler observed at most four clinical readers, 12 busy workers across all levels and no pool waiters. Across 61 Docker snapshots in these two measurement periods, the six long-lived containers peaked together at 1,764 MiB and 589% CPU (100% per logical CPU). The HAPI container reached 830 MiB. No sampled evidence established memory exhaustion or database starvation. Short waits and host pressure outside Docker remain possible.
+
+### Remaining uncertainties
+
+**Two unexpected 403 responses remain unexplained.** One occurred in each of the two 480-request sustained runs above, while the nurse was a member and no writer was running. The benchmark correctly failed its all-success assertion in both runs. The logs did not identify the failing decision. The first run counted three callbacks per request overall. The second was two callbacks short of that expectation. These aggregate counts cannot establish the cause. Neither denial was counted as overload or treated as a successful read.
+
+The [direct lookup probe](experiments/phase6a/callbacks.py) saw 1,000 identical Practitioner results and 1,000 identical CareTeam results with four clients. With temporary test-proxy diagnostics, two further 480-read windows and a separate 1,440-read check all succeeded. The last window recorded one sampled pool waiter, with no request failures. These follow-ups did not reproduce or resolve the two denials. The initial benchmark before the interrupt correction had also passed all 480 reads. No retry or authorization fallback was added.
+
+The limit applies after authentication and reserves no worker or database connection for any one request. A ninth simultaneous exclusive request can still be rejected. Fairness applies once a request joins the queue. A locked response can delay another request past its deadline. Disconnect cleanup does not imply immediate cancellation. The measurements used synthetic data on one HAPI instance and H2. Large searches, long-running transfers, unusual search parameters, competing DICOM workloads and other databases remain unmeasured.

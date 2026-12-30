@@ -14,6 +14,26 @@ routes = {
 }
 
 
+def hold_decision(mode, operation):
+    _, directory, action, resource_type, count = mode.split()
+    if operation["action"] != action or (
+            resource_type != "*" and operation["resource"].get("resourceType") != resource_type):
+        return
+    # Each matching request claims one marker. The runner releases all by removing the directory.
+    gate = Path(directory)
+    for i in range(int(count)):
+        try:
+            (gate / str(i)).touch(exist_ok=False)
+        except FileExistsError:
+            continue
+        deadline = time.monotonic() + 8
+        while gate.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Test did not release decision")
+            time.sleep(0.01)
+        return
+
+
 class Double(BaseHTTPRequestHandler):
     # Keep persistent connections framed like the real HTTP servers. HTTP/1.0
     # closes could otherwise race the next decision on the Java client.
@@ -47,6 +67,8 @@ class Double(BaseHTTPRequestHandler):
         except FileNotFoundError:
             mode = ""
         if self.path == "/v1/authorize":
+            if mode.startswith("hold "):
+                hold_decision(mode, operation)
             if mode == "concurrency" and not Path("/faults/first").exists():
                 Path("/faults/first").touch()
                 time.sleep(1)

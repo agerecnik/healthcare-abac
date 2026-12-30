@@ -21,7 +21,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import static healthcare.Authorization.*;
 
@@ -30,8 +31,10 @@ import static healthcare.Authorization.*;
 public class FhirRequestFilter implements Filter {
     private final FhirConfiguration configuration;
     private final Storage storage;
-    private final Semaphore clinicalSlots = new Semaphore(12);
-    private final ReentrantLock clinicalLock = new ReentrantLock(true);
+    // Readers need spare database connections for callbacks. Reserve separate admission for writers.
+    private final Semaphore readSlots = new Semaphore(4);
+    private final Semaphore writeSlots = new Semaphore(8);
+    private final ReentrantReadWriteLock clinicalLock = new ReentrantReadWriteLock(true);
 
     FhirRequestFilter(FhirConfiguration configuration, @Lazy Storage storage) {
         this.configuration = configuration;
@@ -82,27 +85,32 @@ public class FhirRequestFilter implements Filter {
             if (Collections.list(http.getHeaders("If-Match")).size() > 1) {
                 throw new Refused(400);
             }
-            if (!clinicalSlots.tryAcquire()) {
+            boolean form = "POST".equals(http.getMethod()) && path.endsWith("/_search");
+            boolean read = "GET".equals(http.getMethod()) || form;
+            var slots = read ? readSlots : writeSlots;
+            Lock lock = read ? clinicalLock.readLock() : clinicalLock.writeLock();
+            if (!slots.tryAcquire()) {
                 throw new Refused(503);
             }
-            // Reserve capacity for reader callbacks. Hold the clinical lock until
-            // the response is released so no writer can change the checked version.
+            boolean acquired = false;
             try {
-                if (!clinicalLock.tryLock(15, TimeUnit.SECONDS)) {
+                acquired = lock.tryLock(15, TimeUnit.SECONDS);
+                if (!acquired) {
                     throw new Refused(503);
                 }
                 http.setAttribute(Authorization.class.getName(), auth);
-                boolean form = "POST".equals(http.getMethod()) && path.endsWith("/_search");
                 chain.doFilter(form ? searchForm(http) : http, response);
+                // Keep the checked version stable until the response is released.
                 reply.flushBuffer();
             } finally {
-                if (clinicalLock.isHeldByCurrentThread()) {
-                    clinicalLock.unlock();
+                if (acquired) {
+                    lock.unlock();
                 }
-                clinicalSlots.release();
+                slots.release();
             }
         } catch (Exception e) {
-            int status = 400;
+            // End an interrupted wait here. Re-interrupting Tomcat can close the socket before it sends the 503.
+            int status = e instanceof InterruptedException ? 503 : 400;
             if (e instanceof BaseServerResponseException failure) {
                 status = failure.getStatusCode();
             }

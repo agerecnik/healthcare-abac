@@ -4,6 +4,7 @@ import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from client import token, fhir, dicomweb
@@ -73,6 +74,20 @@ def fault(mode):
         yield
     finally:
         control.unlink(missing_ok=True)
+
+
+@contextmanager
+def hold_decisions(action, count, resource_type="*"):
+    """Wait for independent clinical requests to reach the real authorization call."""
+    with TemporaryDirectory(dir="/faults") as directory, fault(f"hold {directory} {action} {resource_type} {count}"):
+        def arrived():
+            deadline = time.monotonic() + 6
+            while len(list(Path(directory).iterdir())) < count:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Expected {count} simultaneous {action} decisions")
+                time.sleep(0.01)
+
+        yield arrived
 
 
 @contextmanager
