@@ -6,6 +6,10 @@ from client import dicomweb
 from fixtures import ROOT
 
 
+def study_number():
+    return secrets.randbelow(90000000) + 1000
+
+
 def target(study, series=None, instance=None):
     path = "/studies/" + ROOT + "." + str(study)
     if series:

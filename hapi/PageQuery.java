@@ -5,6 +5,7 @@ import ca.uhn.fhir.rest.api.RestSearchParameterTypeEnum;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.server.util.ISearchParamRegistry;
+import com.google.common.primitives.Ints;
 import org.hl7.fhir.r4.model.IdType;
 
 import java.util.Arrays;
@@ -13,12 +14,12 @@ import java.util.UUID;
 
 import static ca.uhn.fhir.rest.server.util.ISearchParamRegistry.SearchParamLookupContextEnum.SEARCH;
 import static healthcare.Authorization.json;
+import static healthcare.Storage.MAX_CANDIDATES;
 
 // A continuation keeps HAPI's typed criteria, never the request, its decisions or its resources.
 record PageQuery(String type, String id, boolean history, int count, SearchParameterMap filters) {
     static final int DEFAULT_COUNT = 20;
     static final int MAX_COUNT = 100;
-    static final int MAX_CANDIDATES = 500;
 
     static int validate(ISearchParamRegistry registry, String type, boolean history, Map<String, String[]> params) {
         int count = DEFAULT_COUNT;
@@ -26,10 +27,11 @@ record PageQuery(String type, String id, boolean history, int count, SearchParam
             String name = entry.getKey();
             String[] values = entry.getValue();
             if (name.equals("_count")) {
-                if (values.length != 1 || !values[0].matches("[1-9][0-9]?|100")) {
+                Integer requested = values.length == 1 ? Ints.tryParse(values[0]) : null;
+                if (requested == null || requested < 1 || requested > MAX_COUNT || values[0].startsWith("0")) {
                     throw new Refused(400);
                 }
-                count = Integer.parseInt(values[0]);
+                count = requested;
                 continue;
             }
             if (history || Arrays.stream(values).anyMatch(String::isBlank)) {
@@ -59,20 +61,23 @@ record PageQuery(String type, String id, boolean history, int count, SearchParam
         }
     }
 
-    static void authorize(Authorization auth, String type, String id, boolean history) {
-        var scope = json.createObjectNode();
+    static String authorizePage(Authorization auth, String type, String id, boolean history) {
+        var resource = json.createObjectNode();
         if (type != null) {
-            scope.put("resourceType", type);
+            resource.put("resourceType", type);
         }
         if (id != null) {
-            scope.put("resourceId", id);
+            resource.put("resourceId", id);
         }
-        auth.scope = UUID.randomUUID().toString();
-        auth.require(history ? "history" : "search", scope);
+        String scope = UUID.randomUUID().toString();
+        if (!auth.allowed(history ? "history" : "search", resource, json.createObjectNode(), scope)) {
+            throw new Refused(403);
+        }
+        return scope;
     }
 
     // Expand references only after selecting the authorized matches.
-    static SearchParameterMap matches(SearchParameterMap filters) {
+    static SearchParameterMap prepareMatchQuery(SearchParameterMap filters) {
         filters.setIncludes(null);
         filters.setRevIncludes(null);
         return filters.setCount(MAX_CANDIDATES + 1).setLoadSynchronousUpTo(MAX_CANDIDATES + 1);
@@ -81,7 +86,7 @@ record PageQuery(String type, String id, boolean history, int count, SearchParam
     IBundleProvider execute(Storage storage) {
         var request = new SystemRequestDetails();
         if (!history) {
-            return storage.dao(type).search(matches(filters.clone()), request);
+            return storage.dao(type).search(prepareMatchQuery(filters.clone()), request);
         }
         if (type == null) {
             return storage.daos.getSystemDao().history(null, null, null, request);

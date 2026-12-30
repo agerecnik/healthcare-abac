@@ -1,18 +1,11 @@
-import base64
 import json
 import uuid
+from pathlib import Path
 
 from client import fhir
+from fhir_helpers import bundle, entry, etag, matches, next_page, patch_entry, statuses
 from fixtures import observation, reference
-from support import ClinicalTest, temporary_policy
-from test_failures import fault
-from test_fhir import bundle, entry, etag, matches, next_page, statuses
-
-
-def patch(url, operations, match=None):
-    binary = {"resourceType": "Binary", "contentType": "application/json-patch+json",
-              "data": base64.b64encode(json.dumps(operations).encode()).decode()}
-    return entry("PATCH", url, binary, match)
+from support import ClinicalTest, fault, temporary_policy
 
 
 class NativeBundles(ClinicalTest):
@@ -22,6 +15,50 @@ class NativeBundles(ClinicalTest):
         self.assertEqual(result["type"], kind + "-response")
         self.assertEqual(len(result["entry"]), len(entries))
         return result["entry"]
+
+    def retry_batch_entry(self, user, item):
+        marker = Path("/faults/batch-retry")
+        marker.touch()
+        try:
+            row, = self.execute(user, [item], "batch")
+            self.assertFalse(marker.exists(), "HAPI did not reach the simulated storage failure")
+            return row
+        finally:
+            marker.unlink(missing_ok=True)
+
+    def test_batch_retry_preserves_original_condition(self):
+        path = "/Patient/a"
+        cases = [(self.nancy, None, "403"), (self.nancy, 'W/"0"', "403"), (self.admin, 'W/"0"', "412")]
+        for index, (user, match, status) in enumerate(cases):
+            with self.subTest(match=match, status=status):
+                original = self.read(path)
+                edit = [{"op": "replace", "path": "/telecom/0/value", "value": f"555-019{index}"}]
+                result = self.retry_batch_entry(user, patch_entry(path[1:], edit, match))
+                self.assertEqual((statuses([result]), self.read(path)), ([status], original))
+                self.assertNotIn("resource", result)
+
+    def test_batch_retry_applies_matching_write_once(self):
+        path = "/Patient/a"
+        before = self.read(path)
+        self.addCleanup(self.update, path, before)
+        changed = {**before, "active": False}
+        result = self.retry_batch_entry(self.admin, entry("PUT", path[1:], changed, etag(before)))
+        self.assertEqual(statuses([result]), ["200"])
+        stored = self.read(path)
+        self.assertFalse(stored["active"])
+        self.assertEqual(int(stored["meta"]["versionId"]), int(before["meta"]["versionId"]) + 1)
+        self.assertEqual(result["response"]["etag"], etag(stored))
+
+    def test_page_lookups_are_isolated_between_batch_entries(self):
+        self.create(observation("a"))
+        search = entry("GET", "Observation?subject=Patient/a")
+        # Two matches share one patientExists lookup. Each later entry must look up the patient again.
+        with fault("late-lookup"):
+            rows = self.execute(self.nancy, [search, search, entry("GET", "Observation/a")], "batch")
+        self.assertEqual(statuses(rows), ["200", "503", "503"])
+        self.assertEqual(len(matches(rows[0]["resource"])), 2)
+        for row in rows[1:]:
+            self.assertNotIn("resource", row)
 
     def test_batch_reads_are_independent(self):
         path = "/Patient/a"
@@ -111,7 +148,7 @@ class NativeBundles(ClinicalTest):
 
     def test_no_create_on_update_and_no_conditional_fallback(self):
         missing = "Patient/missing"
-        change = patch(missing, [{"op": "add", "path": "/active", "value": True}])
+        change = patch_entry(missing, [{"op": "add", "path": "/active", "value": True}])
         requests = [entry("PUT", missing, {"resourceType": "Patient", "id": "missing"}), change]
         for item in requests:
             self.status(403, bundle(self.admin, [item]))
@@ -133,12 +170,12 @@ class NativeBundles(ClinicalTest):
         before = self.read(path)
         self.addCleanup(self.update, path, before)
         phone = [{"op": "replace", "path": "/telecom/0/value", "value": "555-0173"}]
-        edit = patch(path[1:], phone, etag(before))
-        stale = patch(path[1:], phone, 'W/"0"')
+        edit = patch_entry(path[1:], phone, etag(before))
+        stale = patch_entry(path[1:], phone, 'W/"0"')
         self.status(403, bundle(self.nancy, [stale]))
         self.status(412, bundle(self.admin, [stale]))
         self.assertEqual(self.read(path), before)
-        forbidden = patch(path[1:], phone + [{"op": "remove", "path": "/active"}], etag(before))
+        forbidden = patch_entry(path[1:], phone + [{"op": "remove", "path": "/active"}], etag(before))
         rows = self.execute(self.nancy, [forbidden, edit, edit, entry("GET", path[1:])], "batch")
         self.assertEqual(statuses(rows), ["403", "200", "403", "200"])
         stored = self.read(path)
@@ -182,8 +219,8 @@ class NativeBundles(ClinicalTest):
         before = self.read(path)
         self.assertEqual(created["resource"], before)
         self.assertEqual(created["response"]["etag"], etag(before))
-        change = patch(path[1:], [{"op": "replace", "path": "/status", "value": "corrected"}],
-                       created["response"]["etag"])
+        change = patch_entry(path[1:], [{"op": "replace", "path": "/status", "value": "corrected"}],
+                             created["response"]["etag"])
         row, = self.execute(self.admin, [change], "batch", Prefer="return=representation")
         after = self.read(path)
         self.assertEqual(row["resource"], after)
@@ -204,7 +241,7 @@ class NativeBundles(ClinicalTest):
     def test_batch_validation_and_authorization_fail_independently(self):
         invalid = observation("a")
         del invalid["code"]
-        forbidden = patch("Patient/b", [{"op": "test", "path": "/active", "value": False}])
+        forbidden = patch_entry("Patient/b", [{"op": "test", "path": "/active", "value": False}])
         rows = self.execute(self.nancy, [entry("POST", "Observation", invalid), forbidden,
                                         entry("GET", "Patient/a")], "batch")
         self.assertEqual(statuses(rows), ["422", "403", "200"])

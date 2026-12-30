@@ -1,12 +1,11 @@
-import base64
 import copy
 import json
 import uuid
 
 from client import fhir, token
+from fhir_helpers import bundle, entry, etag, patch_entry, statuses
 from fixtures import observation, reference, role
 from support import ClinicalTest
-from test_fhir import entry, bundle, etag, statuses
 
 
 class Bundles(ClinicalTest):
@@ -16,9 +15,7 @@ class Bundles(ClinicalTest):
             for value in (True, False):
                 patch = [{"op": "test", "path": "/active", "value": value}]
                 self.status(403, fhir(user, path, "PATCH", patch))
-                binary = {"resourceType": "Binary", "contentType": "application/json-patch+json",
-                          "data": base64.b64encode(json.dumps(patch).encode()).decode()}
-                self.status(403, bundle(user, [entry("PATCH", path[1:], binary)]))
+                self.status(403, bundle(user, [patch_entry(path[1:], patch)]))
             self.assertEqual(self.read(path), before)
 
     def test_batch_and_transaction(self):
@@ -54,9 +51,7 @@ class Bundles(ClinicalTest):
         row = self.read("/Patient/a")
         self.addCleanup(self.update, "/Patient/a", row)
         patch = [{"op": "replace", "path": "/telecom/0/value", "value": "555-0189"}]
-        binary = {"resourceType": "Binary", "contentType": "application/json-patch+json",
-                  "data": base64.b64encode(json.dumps(patch).encode()).decode()}
-        item = entry("PATCH", "Patient/a", binary, etag(row))
+        item = patch_entry("Patient/a", patch, etag(row))
         self.status(200, bundle(self.nancy, [item]))
         self.assertEqual(self.read("/Patient/a")["telecom"][0]["value"], "555-0189")
         conditional = entry("POST", "Observation", observation("a"))

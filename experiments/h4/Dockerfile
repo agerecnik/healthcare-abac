@@ -7,5 +7,5 @@ COPY hapi/Authorization.java hapi/Changes.java hapi/Storage.java hapi/Health.jav
 COPY experiments/h4/*.java ./
 RUN javac -proc:none -cp 'WEB-INF/lib/*' -d /classes *.java && jar cf /h4.jar -C /classes .
 
-FROM hapi
+FROM hapi AS test
 COPY --from=build /h4.jar /app/extra-classes/h4.jar

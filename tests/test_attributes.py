@@ -3,15 +3,9 @@ import json
 from pathlib import Path
 
 from client import FHIR, DICOM, fhir, request, token, get_token
+from fhir_helpers import remove_team_member
 from fixtures import ROOT, role, reference
 from support import ClinicalTest, temporary_policy
-
-
-def remove(user):
-    def edit(team):
-        team["participant"] = [person for person in team["participant"]
-                               if person["member"] != reference("Practitioner/" + user)]
-    return edit
 
 
 class Attributes(ClinicalTest):
@@ -32,11 +26,11 @@ class Attributes(ClinicalTest):
         patient = self.read("/Patient/a")
         self.addCleanup(self.update, "/Patient/a", patient)
         check(200, "555-0123")
-        with self.change("/CareTeam/a", remove("alice")):
+        with self.change("/CareTeam/a", remove_team_member("alice")):
             check(403, "555-0124")
         check(200, "555-0125")
         self.status(200, fhir(self.nancy, "/Patient/a"))
-        with self.change("/CareTeam/a", remove("nancy")):
+        with self.change("/CareTeam/a", remove_team_member("nancy")):
             self.status(403, fhir(self.nancy, "/Patient/a"))
         self.status(200, fhir(self.nancy, "/Patient/a"))
 
@@ -152,7 +146,7 @@ class Attributes(ClinicalTest):
             self.status(403, fhir(self.nancy, other))
             rows = self.read("/Condition", self.nancy)["entry"]
             self.assertEqual([row["resource"]["id"] for row in rows], [active.split("/")[-1]])
-            with self.change("/CareTeam/a", remove("nancy")):
+            with self.change("/CareTeam/a", remove_team_member("nancy")):
                 self.status(403, fhir(self.nancy, active))
                 self.assertNotIn("entry", self.read("/Condition", self.nancy))
         self.wait_status(403, self.nancy, active)

@@ -3,10 +3,9 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from client import fhir
+from fhir_helpers import bundle, entry, matches, next_page
 from fixtures import observation
-from support import ClinicalTest, temporary_policy
-from test_failures import fault
-from test_fhir import bundle, entry, matches, next_page
+from support import ClinicalTest, fault, temporary_policy
 
 
 class FhirPages(ClinicalTest):

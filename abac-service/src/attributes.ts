@@ -1,5 +1,6 @@
-import { config, post, Subject } from './config.js';
+import { config, Subject } from './config.js';
 import { affiliations, isCareTeamMember, localReference } from './fhir.js';
+import { postForJson } from './http.js';
 import { readerToken } from './identity.js';
 
 type Instance = {
@@ -13,13 +14,23 @@ export type Target = {
   studyUid?: string, seriesUid?: string, sopInstanceUid?: string, instance?: Instance
 };
 
+function stringAtPath(value: unknown, path: string) {
+  for (const field of path.split('.')) {
+    if (!value || typeof value !== 'object' || !Object.hasOwn(value, field)) {
+      return undefined;
+    }
+    value = (value as Record<string, unknown>)[field];
+  }
+  return typeof value === 'string' ? value : undefined;
+}
+
 export class Lookups {
   private cache = new Map<string, Promise<any[]>>();
   private remainingInstances = 2000;
 
   constructor(readonly subject: Subject, private pendingTypes: PendingWrite[] = []) {}
 
-  async search(name: string, value: string) {
+  private async search(name: string, value: string) {
     const lookup = config.lookups[name];
     // An update cannot change whether a resource exists. A create or delete can.
     const existenceOnly = lookup && !lookup.parameter && lookup.fields.length === 0;
@@ -38,7 +49,8 @@ export class Lookups {
   }
 
   private async read(name: string, value: string): Promise<any[]> {
-    const rows = await post(process.env.FHIR_READER_URL ?? 'http://hapi:8080/attributes', { name, value }, await readerToken('hapi'));
+    const rows = await postForJson(process.env.FHIR_READER_URL ?? 'http://hapi:8080/attributes',
+      { name, value }, await readerToken('hapi'));
     const lookup = config.lookups[name];
     if (!Array.isArray(rows) || rows.some(row => row.resourceType !== lookup.type
         || typeof row.id !== 'string' || !/^[A-Za-z0-9.-]{1,64}$/.test(row.id))) {
@@ -85,14 +97,8 @@ export class Lookups {
     if (path === 'resourceId') {
       return localReference({ reference: 'Patient/' + (target.resourceId ?? '') }, 'Patient');
     }
-    let field: any = target.proposedResource ?? target.currentResource;
-    for (const part of path?.split('.') ?? []) {
-      field = field?.[part];
-    }
-    if (typeof field !== 'string') {
-      return null;
-    }
-    return localReference({ reference: field }, 'Patient');
+    const reference = path && stringAtPath(target.proposedResource ?? target.currentResource, path);
+    return localReference({ reference }, 'Patient');
   }
 
   async attribute(name: string, target: Target, instances: Instance[]) {
@@ -101,11 +107,8 @@ export class Lookups {
     }
     const lookup = config.lookups[name];
     if (lookup?.source) {
-      let value: any = { subject: this.subject, resource: target };
-      for (const part of lookup.source.split('.')) {
-        value = value?.[part];
-      }
-      if (typeof value !== 'string' || !value) {
+      const value = stringAtPath({ subject: this.subject, resource: target }, lookup.source);
+      if (!value) {
         return [];
       }
       if (lookup.identifierSystem) {
@@ -132,7 +135,7 @@ export class Lookups {
 
   async dicomInstances(target: Target, action: string): Promise<Instance[]> {
     const instances = action === 'dicom.store' ? [target.instance] :
-      await post(process.env.DICOM_READER_URL ?? 'http://orthanc:8042/attributes', target, await readerToken('orthanc'));
+      await postForJson(process.env.DICOM_READER_URL ?? 'http://orthanc:8042/attributes', target, await readerToken('orthanc'));
     if (!Array.isArray(instances) || (action === 'dicom.study' && !instances.length)
         || instances.some(item => !item || item.studyUid !== target.studyUid
           || (target.seriesUid && item.seriesUid !== target.seriesUid)

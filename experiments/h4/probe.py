@@ -11,9 +11,8 @@ from urllib.parse import urlsplit
 
 from client import fhir, token
 from fixtures import observation
-from support import temporary_policy
-from test_failures import fault
-from test_fhir import entry, etag
+from support import fault, temporary_policy
+from fhir_helpers import entry, etag
 
 
 def binary(patch):

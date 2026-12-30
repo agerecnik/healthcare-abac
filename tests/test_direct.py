@@ -1,10 +1,9 @@
 import json
 
 from client import FHIR, fhir, request, token
+from fhir_helpers import etag
 from fixtures import observation
-from support import ClinicalTest, temporary_policy
-from test_failures import fault
-from test_fhir import etag
+from support import ClinicalTest, fault, temporary_policy
 
 
 class DirectFhir(ClinicalTest):

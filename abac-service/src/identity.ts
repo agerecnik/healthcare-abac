@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { UnauthorizedException } from '@nestjs/common';
-import { config, keys, post, Server, Subject } from './config.js';
+import { config, keys, Server, Subject } from './config.js';
+import { postForJson } from './http.js';
 
 const oidc = 'http://keycloak:8080/realms/healthcare/protocol/openid-connect/';
 const signingKeys = createRemoteJWKSet(new URL(oidc + 'certs'), { timeoutDuration: 2500 });
@@ -34,7 +35,7 @@ export async function readerToken(server: Server) {
     return current.token;
   }
   const client = server + '-reader';
-  const reply = await post(oidc + 'token', new URLSearchParams({
+  const reply = await postForJson(oidc + 'token', new URLSearchParams({
     grant_type: 'client_credentials', client_id: client, client_secret: keys[client]
   }));
   credentials.set(server, { token: reply.access_token, expires: Date.now() + (reply.expires_in - 15) * 1000 });

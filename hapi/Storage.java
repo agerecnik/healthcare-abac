@@ -1,10 +1,11 @@
 package healthcare;
 
 import ca.uhn.fhir.context.FhirContext;
+import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
-import ca.uhn.fhir.parser.StrictErrorHandler;
+import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
@@ -22,10 +23,11 @@ import static healthcare.Authorization.*;
 
 @Component
 class Storage {
+    static final int MAX_CANDIDATES = 500;
     final FhirContext fhir;
     final DaoRegistry daos;
 
-    Storage(FhirContext fhir, DaoRegistry daos, ca.uhn.fhir.jpa.api.config.JpaStorageSettings settings) {
+    Storage(FhirContext fhir, DaoRegistry daos, JpaStorageSettings settings) {
         settings.setReuseCachedSearchResultsForMillis(0L);
         // Keep all native batch entries on the request thread under the clinical lock.
         settings.setBundleBatchPoolSize(1);
@@ -35,13 +37,6 @@ class Storage {
 
     IFhirResourceDao<Resource> dao(String type) {
         return daos.getResourceDao(type);
-    }
-
-    Resource parse(JsonNode body) {
-        var parsed = (Resource) fhir.newJsonParser().setParserErrorHandler(new StrictErrorHandler())
-                .parseResource(body.toString());
-        validate(parsed);
-        return parsed;
     }
 
     void validate(IBaseResource resource) {
@@ -78,16 +73,20 @@ class Storage {
         return row;
     }
 
-    List<ObjectNode> search(String type, Map<String, List<String>> filters) {
-        var parameters = new SearchParameterMap().setLoadSynchronousUpTo(501);
+    static List<IBaseResource> candidates(IBundleProvider source) {
+        var rows = source.getResources(0, MAX_CANDIDATES + 1);
+        if (rows.size() > MAX_CANDIDATES) {
+            throw new Refused(503);
+        }
+        return rows;
+    }
+
+    private List<ObjectNode> search(String type, Map<String, List<String>> filters) {
+        var parameters = new SearchParameterMap().setLoadSynchronousUpTo(MAX_CANDIDATES + 1);
         var dao = dao(type);
         dao.translateRawParameters(filters, parameters);
         var results = dao.search(parameters, new SystemRequestDetails());
-        List<IBaseResource> rows = results.getResources(0, 501);
-        if (rows.size() > 500) {
-            throw new Refused(503);
-        }
-        return rows.stream().map(this::encode).toList();
+        return candidates(results).stream().map(this::encode).toList();
     }
 
     JsonNode attributes(JsonNode request) {

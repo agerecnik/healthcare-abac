@@ -57,24 +57,42 @@ Removed the root Bundle dispatcher, `Bundles`, `Interactions`, `BundleReads`, ma
 
 All 23 focused HTTP tests passed during development. In a mixed transaction, the search filter, forward and reverse includes, instance history, version read, metadata and ordinary read reflected the correct versions. Failures during search and history rolled back the preceding write. Further probes confirmed resolved references in returned representations. They also exposed a 500 for a missing write URL and a valueless search parameter. HAPI returned bare numeric version numbers in Bundle response ETags. The regression tests now check client errors for those malformed entries and weak ETag reuse. Tests compare the numeric part of native status strings such as `200 OK`.
 
+## Post-Phase 5 maintainability refactoring
+
+`FhirConfiguration` imports the demo resources and registers the clinical hooks before readiness. `FhirRequestFilter` handles admission, authentication, private attribute callbacks and the existing clinical lock. `FhirAuthorization` connects the HAPI pointcuts to `WriteChecks`, which now owns prepatch authorization, effective-change authorization, precommit and stored-resource verification, the commit guard and independent representation authorization. `FhirProviders` still coordinates mixed transactions through the native write subtransaction and read bindings.
+
+`Authorization` keeps the request budget and pending writes. `BundleState` matches entries by identity, coordinates reads in execution order and selects the correct write for each storage hook. Each attempt gets a fresh `Interaction` with its original client condition. Captured search parameters and the selected page belong to that interaction. Page selection passes the lookup scope explicitly, so a failed page cannot leave a scope on the next entry.
+
+ABAC uses a server identity and token fingerprint to bind cached lookups. Each scope expires after 30 seconds. At 500 active scopes the service rejects new ones with 503 while preserving existing lookup budgets. The HTTP client now lives in `http.ts`. Shared FHIR, imaging and fault-injection test helpers no longer depend on individual test suites.
+
+### Verification
+
+The test-only HAPI image injects a simulated tag-storage failure after entry preparation and before execution. This exercises the native batch retry path. Against commit `8fb6c38`, all three PATCH cases returned 200 on retry, including a nurse request without a required condition that changed the stored Patient from version 1 to 2. The original ABAC cache also failed the new raw-token retention and capacity tests.
+
+The first full run passed the retry tests and exposed six failures involving Bundle searches. HAPI calls `SERVER_INCOMING_REQUEST_PRE_HANDLED` inside the native provider invocation. The wrapper had already captured the preceding interaction. Search and history now activate the entry before query authorization, and the pre-handled hook leaves that selection intact.
+
+**All 117 tests passed** on the corrected run of `docker compose -p healthcare-abac-maint -f compose.test.yaml run --rm --build tests`. Both full runs started with 22 FHIR versions and five DICOM instances. The final eight TypeScript and 109 Python tests include all 111 original test names. The new tests confirmed caller and server isolation, cache capacity and expiration, lookup isolation between entries, and native batch retries. Missing and stale nurse conditions returned 403, a stale administrator condition returned 412, and all three rejections left storage unchanged. A matching PUT advanced the stored version exactly once.
+
+The production HAPI image and separate H4 experiment built successfully. The experiment was compiled only. The retry hook is present only in the isolated test image.
+
 ### Remaining limitations
 
 - HAPI must parse the whole request before per-entry batch handling. Invalid Bundle structure can reject the request. Transactions reject repeated writes to one existing target. A pending change conservatively blocks external lookups for the affected type unless the lookup only checks existence and the write is an update. This can reject transactions involving unrelated resources of the same type.
 - Searches support basic parameters, one-hop named includes and reverse includes. History supports `_count`. Pages reflect live data and policy changes. Continuations are local to the server and token, expire or can be evicted, and must be followed with GET. Each request scans up to 500 candidates plus a lookahead for overflow. Filtering and current-version checks can exhaust the time or lookup budget before that limit.
 - The strict R4 parser is supplemented by required top-level element checks. Full profile validation, XML and FHIRPath Patch remain outside the supported interface. JSON Patch cannot replace the root or resource identity.
-- Clinical requests remain serialized. FHIR and Orthanc reads are independent. Membership changes cannot revoke transfers already underway.
+- Clinical requests remain serialized. FHIR and Orthanc reads are independent. Membership changes cannot revoke transfers already underway. Database capacity for concurrent reads and callbacks, and simultaneous use of the same paging cursor, remain for Phase 6 preparation. The retry test covers repeated preparation before execution. It does not simulate a database failure after a write.
 
 ### Implementation size
 
-Physical lines including comments and blanks, counted from the working tree. Phase 5 removed the three temporary Bundle classes (392 lines). HAPI Java decreased by 75 lines overall. Test support includes the isolated Compose file, all of `tests/` and the TypeScript test. The separate H4 experiment (1,121 lines) and generated npm lockfile (1,485 lines) are excluded from the total.
+Physical lines including comments and blanks, counted from the working tree. Production application code totals 2,827 lines. Test support includes `compose.test.yaml`, `tests/`, `hapi/test/` and the TypeScript tests. The H4 experiment (1,125 lines) and generated npm lockfile (1,485 lines) are excluded.
 
 | Component | Lines |
 | --- | ---: |
-| HAPI Java | 1,747 |
-| ABAC TypeScript | 444 |
+| HAPI Java | 1,865 |
+| ABAC TypeScript | 464 |
 | Orthanc Python and C | 498 |
 | SAPL policies | 79 |
-| Build and configuration | 267 |
-| Tests, demo and test support | 2,477 |
-| Documentation including the specification | 439 |
-| Total | 5,951 |
+| Build and configuration | 274 |
+| Tests, demo and test support | 2,587 |
+| Documentation including the specification | 459 |
+| Total | 6,226 |

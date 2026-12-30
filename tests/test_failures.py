@@ -1,25 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 import json
-from pathlib import Path
 
 from client import fhir, dicomweb
+from fhir_helpers import bundle, entry, statuses
 from fixtures import dicom
-from images import store, target, files
-from support import ClinicalTest
-from test_dicom import study_number
-from test_fhir import bundle, entry, statuses
-
-
-@contextmanager
-def fault(mode):
-    control = Path("/faults/mode")
-    Path("/faults/first").unlink(missing_ok=True)
-    control.write_text(mode)
-    try:
-        yield
-    finally:
-        control.unlink(missing_ok=True)
+from images import store, target, files, study_number
+from support import ClinicalTest, fault
 
 
 class Failures(ClinicalTest):

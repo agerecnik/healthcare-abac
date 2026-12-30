@@ -1,8 +1,9 @@
 import copy
 import time
+
 from client import fhir
+from fhir_helpers import bundle, entry, etag
 from support import ClinicalTest, temporary_policy
-from test_fhir import entry, bundle, etag
 
 
 class FhirIntegrity(ClinicalTest):

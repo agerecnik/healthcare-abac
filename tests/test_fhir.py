@@ -1,46 +1,11 @@
 import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urlsplit
 
 from client import FHIR, fhir, request, token
+from fhir_helpers import bundle, entry, etag, matches, next_page, remove_team_member
 from fixtures import observation, reference
 from support import ClinicalTest
-from test_attributes import remove
-
-
-def entry(method, url, resource=None, match=None):
-    item = {"request": {"method": method, "url": url}}
-    if match:
-        item["request"]["ifMatch"] = match
-    if resource:
-        item["resource"] = resource
-    return item
-
-
-def bundle(user, entries, kind="transaction", **headers):
-    return fhir(user, "", "POST", {"resourceType": "Bundle", "type": kind, "entry": entries}, **headers)
-
-
-def statuses(entries):
-    return [row["response"]["status"].split()[0] for row in entries]
-
-
-def etag(resource):
-    return 'W/"' + resource["meta"]["versionId"] + '"'
-
-
-def matches(result):
-    return [item["resource"]["id"] for item in result.get("entry", []) if item["search"]["mode"] == "match"]
-
-
-def next_page(result):
-    links = [item["url"] for item in result.get("link", []) if item["relation"] == "next"]
-    if not links:
-        return None
-    link, = links
-    url = urlsplit(link)
-    return url.path.removeprefix("/fhir") + "?" + url.query
 
 
 class FhirReads(ClinicalTest):
@@ -51,7 +16,7 @@ class FhirReads(ClinicalTest):
         link = next_page(first)
         self.assertIsNotNone(link)
         self.status(403, fhir(self.alice, link))
-        with self.change("/CareTeam/a", remove("nancy")):
+        with self.change("/CareTeam/a", remove_team_member("nancy")):
             page = self.read(link, self.nancy)
             self.assertNotIn("entry", page)
             self.assertIsNone(next_page(page))
@@ -112,7 +77,7 @@ class FhirReads(ClinicalTest):
         if matches(second) == ["a"]:
             revoke = self.change("/PractitionerRole/bob", lambda row: row.update(active=False))
         else:
-            revoke = self.change("/CareTeam/b", remove("bob"))
+            revoke = self.change("/CareTeam/b", remove_team_member("bob"))
         with revoke:
             self.assertEqual(matches(self.read(path, self.bob)), [])
 

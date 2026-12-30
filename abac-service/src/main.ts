@@ -5,8 +5,10 @@ import { BadRequestException, Body, Controller, Get, Headers, HttpCode, Module, 
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { NestFactory } from '@nestjs/core';
 import { Lookups, PendingWrite, Target } from './attributes.js';
-import { keys, post, Server, Subject } from './config.js';
+import { keys, Server } from './config.js';
+import { postForJson } from './http.js';
 import { authenticate } from './identity.js';
+import { LookupScopes } from './lookup-scopes.js';
 
 const actions = {
   hapi: ['fhir.read', 'fhir.create', 'fhir.update', 'fhir.delete', 'fhir.search', 'fhir.history', 'fhir.meta', 'fhir.bundle'],
@@ -30,33 +32,15 @@ function caller(headers: Record<string, string>, body: Request): Server {
 }
 
 async function decide(input: unknown) {
-  const result = await post(process.env.SAPL_URL ?? 'http://sapl:8080/api/pdp/decide-once', input, undefined, 7500);
+  const result = await postForJson(process.env.SAPL_URL ?? 'http://sapl:8080/api/pdp/decide-once', input, undefined, 7500);
   if (Object.keys(result).length !== 1 || !['PERMIT', 'DENY', 'NOT_APPLICABLE'].includes(result.decision)) {
     throw new Error('Unsupported decision');
   }
   return result.decision === 'PERMIT' ? 'PERMIT' : 'DENY';
 }
 
-// A scope is created by a server for one page. It never contains decisions.
-const pages = new Map<string, { server: Server, token: string, lookups: Lookups }>();
+const lookupScopes = new LookupScopes();
 const attributes = new Map<string, (name: string) => Promise<unknown>>();
-
-function lookupsFor(server: Server, token: string, subject: Subject, body: Request) {
-  if (!body.scope) {
-    return new Lookups(subject, body.pendingTypes);
-  }
-  const page = pages.get(body.scope);
-  if (page) {
-    if (page.server !== server || page.token !== token) {
-      throw new UnauthorizedException();
-    }
-    return page.lookups;
-  }
-  const lookups = new Lookups(subject, body.pendingTypes);
-  pages.set(body.scope, { server, token, lookups });
-  setTimeout(() => pages.delete(body.scope!), 30000).unref();
-  return lookups;
-}
 
 @Controller()
 class Authorization {
@@ -93,7 +77,8 @@ class Authorization {
       throw new BadRequestException();
     }
     const subject = await authenticate(headers.authorization);
-    const lookups = lookupsFor(server, headers.authorization, subject, body);
+    const lookups = lookupScopes.forRequest(server, headers.authorization, body.scope,
+      () => new Lookups(subject, body.pendingTypes));
     const id = randomUUID();
     try {
       const instances = server === 'orthanc' && action !== 'dicom.query'

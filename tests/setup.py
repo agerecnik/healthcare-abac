@@ -108,6 +108,7 @@ if testing:
     shutil.copy("busybox", "/hapi/busybox")
     os.chown("/faults", 65532, 65532)
     Path("/faults/mode").unlink(missing_ok=True)
+    Path("/faults/batch-retry").unlink(missing_ok=True)
     Path("/faults/run").unlink(missing_ok=True)
     for old in Path("/policies").glob("*.sapl"):
         old.unlink()

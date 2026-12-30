@@ -1,16 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
-import secrets
 from pathlib import Path
 
 from client import DICOM, request, dicomweb
 from fixtures import ROOT, dicom
-from images import target, store, files
+from images import target, store, files, study_number
 from support import ClinicalTest, temporary_policy
-
-
-def study_number():
-    return secrets.randbelow(90000000) + 1000
 
 
 class DicomWeb(ClinicalTest):

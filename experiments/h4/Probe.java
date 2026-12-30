@@ -22,6 +22,7 @@ final class Probe {
     final Map<String, String> matches = new HashMap<>();
     final Map<String, ObjectNode> updates = new HashMap<>();
     SearchParameterMap query;
+    String scope;
     boolean bundle;
     boolean watching;
 
@@ -60,12 +61,12 @@ final class Probe {
 
     boolean allowed(String action, ObjectNode resource, ObjectNode context) {
         try {
-            boolean permit = auth.allowed(action, resource, context);
+            boolean permit = auth.allowed(action, resource, context, scope);
             mark(action + (permit ? ".permit" : ".deny"));
             return permit;
         } catch (Refused e) {
             mark(action + ".failed");
-            throw failure(e.status);
+            throw failure(e.getStatusCode());
         }
     }
 

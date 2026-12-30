@@ -48,7 +48,7 @@ final class NativePages implements IPagingProvider {
     }
 
     private static void authorize(Probe probe, String type) {
-        probe.auth.scope = uuid();
+        probe.scope = uuid();
         probe.require("search", json.createObjectNode().put("resourceType", type));
     }
 

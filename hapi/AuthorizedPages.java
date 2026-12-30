@@ -40,6 +40,7 @@ import static ca.uhn.fhir.interceptor.api.Pointcut.*;
 import static ca.uhn.fhir.rest.api.RestOperationTypeEnum.*;
 import static healthcare.Authorization.*;
 import static healthcare.PageQuery.*;
+import static healthcare.Storage.MAX_CANDIDATES;
 
 @Component
 public class AuthorizedPages {
@@ -131,38 +132,40 @@ public class AuthorizedPages {
     @Hook(STORAGE_PRESEARCH_REGISTERED)
     public void search(RequestDetails request, SearchParameterMap filters) {
         if (request.getRestOperationType() == SEARCH_TYPE) {
-            request.getUserData().put(SearchParameterMap.class, filters.clone());
-            PageQuery.matches(filters);
+            Interaction.active(request).searchParameters = filters.clone();
+            prepareMatchQuery(filters);
         }
     }
 
     private IBundleProvider first(RequestDetails request, Supplier<IBundleProvider> invoke) {
-        var auth = FhirAuthorization.call(request).auth;
+        // The native provider fires PRE_HANDLED inside invoke.get(). Select the Bundle
+        // entry first so both its query and its results belong to the same interaction.
+        var bundle = BundleState.of(request);
+        if (bundle != null) {
+            bundle.activateRead(request);
+        }
+        var interaction = Interaction.active(request);
+        var auth = interaction.auth;
         String type = request.getResourceName();
         String id = request.getId() == null ? null : request.getId().getIdPart();
         boolean history = request.getRestOperationType() != SEARCH_TYPE;
         int count = validate(registry.getObject(), type, history, request.getParameters());
-        request.getUserData().remove(SearchParameterMap.class);
-        authorize(auth, type, id, history);
+        String scope = authorizePage(auth, type, id, history);
         var source = invoke.get();
-        var filters = (SearchParameterMap) request.getUserData().get(SearchParameterMap.class);
+        var filters = interaction.searchParameters;
         if (!history && filters == null) {
             throw new Refused(503);
         }
         var query = new PageQuery(type, id, history, count, filters);
-        return checked(request, firstPage(auth, query, source));
+        var cursor = new Cursor(uuid(), caller(auth), query, Set.of());
+        return select(interaction, scope, cursor, uuid(), source);
     }
 
-    IBundleProvider firstPage(Authorization auth, PageQuery query, IBundleProvider source) {
-        return select(auth, new Cursor(uuid(), caller(auth), query, Set.of()), uuid(), source);
-    }
-
-    private IBundleProvider select(Authorization auth, Cursor cursor, String pageId, IBundleProvider source) {
+    private IBundleProvider select(Interaction interaction, String scope, Cursor cursor, String pageId,
+                                   IBundleProvider source) {
+        var auth = interaction.auth;
         var query = cursor.query;
-        var rows = source.getResources(0, MAX_CANDIDATES + 1);
-        if (rows.size() > MAX_CANDIDATES) {
-            throw new Refused(503);
-        }
+        var rows = Storage.candidates(source);
         var seen = new HashSet<>(cursor.seen);
         var selected = new ArrayList<IBaseResource>();
         var store = storage.getObject();
@@ -175,11 +178,11 @@ public class AuthorizedPages {
             }
             if (query.history()) {
                 var current = store.read(row.fhirType(), id.getIdPart());
-                if (current == null || !auth.allowed("read", target(current), json.createObjectNode())) {
+                if (current == null || !auth.canRead(current, scope)) {
                     continue;
                 }
             }
-            if (!auth.allowed("read", target(store.encode(row)), json.createObjectNode())) {
+            if (!auth.canRead(store.encode(row), scope)) {
                 continue;
             }
             if (selected.size() == query.count()) {
@@ -195,36 +198,30 @@ public class AuthorizedPages {
         }
         if (!query.history() && !selected.isEmpty()
                 && (query.filters().hasIncludes() || query.filters().hasRevIncludes())) {
-            include(auth, store, query, selected);
+            include(auth, scope, store, query, selected);
         }
         if (next != null) {
             cursors.put(next, new Cursor(cursor.searchId, cursor.caller, query, Set.copyOf(seen)));
         }
-        return new BundleProviderWithNamedPages(selected, cursor.searchId, pageId, null).setNextPageId(next);
+        interaction.page = new BundleProviderWithNamedPages(selected, cursor.searchId, pageId, null).setNextPageId(next);
+        return interaction.page;
     }
 
-    private void include(Authorization auth, Storage store, PageQuery query, List<IBaseResource> selected) {
+    private void include(Authorization auth, String scope, Storage store, PageQuery query,
+                         List<IBaseResource> selected) {
         var ids = selected.stream().map(row -> row.getIdElement().getIdPart()).toList();
         var dao = store.dao(query.type());
         var params = new SearchParameterMap().setLoadSynchronousUpTo(MAX_CANDIDATES + 1);
         dao.translateRawParameters(Map.of("_id", List.of(String.join(",", ids))), params);
         params.setIncludes(query.filters().getIncludes());
         params.setRevIncludes(query.filters().getRevIncludes());
-        var rows = dao.search(params, new SystemRequestDetails()).getResources(0, MAX_CANDIDATES + 1);
-        if (rows.size() > MAX_CANDIDATES) {
-            throw new Refused(503);
-        }
+        var rows = Storage.candidates(dao.search(params, new SystemRequestDetails()));
         for (var row : rows) {
             if (ResourceMetadataKeyEnum.ENTRY_SEARCH_MODE.get(row) == BundleEntrySearchModeEnum.INCLUDE
-                    && auth.allowed("read", target(store.encode(row)), json.createObjectNode())) {
+                    && auth.canRead(store.encode(row), scope)) {
                 selected.add(row);
             }
         }
-    }
-
-    private static IBundleProvider checked(RequestDetails request, IBundleProvider page) {
-        FhirAuthorization.call(request).page = page;
-        return page;
     }
 
     static void verify(IBundleProvider page, IBaseResource response) {
@@ -247,16 +244,17 @@ public class AuthorizedPages {
     final IPagingProvider paging = new IPagingProvider() {
         @Override
         public IBundleProvider retrieveResultList(RequestDetails request, String searchId, String pageId) {
-            var auth = FhirAuthorization.call(request).auth;
+            var interaction = Interaction.active(request);
+            var auth = interaction.auth;
             var cursor = cursors.getIfPresent(pageId);
             if (cursor == null || !cursor.searchId.equals(searchId) || !cursor.caller.equals(caller(auth))
                     || !(cursor.query.history() ? "history" : "searchset").equals(request.getParameters().get("_bundletype")[0])) {
                 throw new Refused(403);
             }
             var query = cursor.query;
-            authorize(auth, query.type(), query.id(), query.history());
+            String scope = authorizePage(auth, query.type(), query.id(), query.history());
             var source = query.execute(storage.getObject());
-            return checked(request, select(auth, cursor, pageId, source));
+            return select(interaction, scope, cursor, pageId, source);
         }
 
         @Override

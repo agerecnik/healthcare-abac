@@ -65,6 +65,17 @@ class ClinicalTest(unittest.TestCase):
 
 
 @contextmanager
+def fault(mode):
+    control = Path("/faults/mode")
+    Path("/faults/first").unlink(missing_ok=True)
+    control.write_text(mode)
+    try:
+        yield
+    finally:
+        control.unlink(missing_ok=True)
+
+
+@contextmanager
 def temporary_policy(name, text):
     rule = Path("/policies", name + ".sapl")
     rule.write_text(text)

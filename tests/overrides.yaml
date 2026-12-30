@@ -13,6 +13,8 @@ services:
       - test-policies:/pdp/data:ro
 
   hapi:
+    build:
+      target: test
     restart: always
     volumes:
       - {type: tmpfs, target: /data, tmpfs: {mode: 01777}}
@@ -22,6 +24,7 @@ services:
       test: ["CMD", "/private/busybox", "sh", "/health.sh", "hapi", "java", "-cp", "/app/extra-classes", "healthcare.Health"]
     environment:
       ABAC_URL: http://faults:3000
+      HAPI_FHIR_CUSTOMINTERCEPTORCLASSES: healthcare.FhirProviders,healthcare.BatchRetry
   orthanc:
     restart: always
     volumes:

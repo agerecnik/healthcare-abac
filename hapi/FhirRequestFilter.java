@@ -1,8 +1,6 @@
 package healthcare;
 
-import ca.uhn.fhir.parser.StrictErrorHandler;
-import ca.uhn.fhir.rest.api.PreferReturnEnum;
-import ca.uhn.fhir.rest.server.RestfulServer;
+import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import ca.uhn.fhir.util.UrlUtil;
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
@@ -11,19 +9,13 @@ import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.annotation.Lazy;
-import org.springframework.context.event.EventListener;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -35,34 +27,15 @@ import static healthcare.Authorization.*;
 
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
-public class FhirInterceptor implements Filter {
-    @Autowired @Lazy Storage storage;
-    @Autowired private ObjectProvider<RestfulServer> servers;
-    @Autowired @Lazy WriteChecks checks;
-    @Autowired private ObjectProvider<AuthorizedPages> pages;
-    private final Semaphore clinical = new Semaphore(12);
+public class FhirRequestFilter implements Filter {
+    private final FhirConfiguration configuration;
+    private final Storage storage;
+    private final Semaphore clinicalSlots = new Semaphore(12);
     private final ReentrantLock clinicalLock = new ReentrantLock(true);
-    private volatile boolean ready;
 
-    @EventListener(ApplicationReadyEvent.class)
-    public void start() throws IOException {
-        var marker = Path.of("/data/initialized");
-        if (!Files.exists(marker)) {
-            for (var item : json.readTree(Files.readString(Path.of("/private/resources.json")))) {
-                storage.dao(item.get("resourceType").asText()).update(storage.parse(item));
-            }
-            Files.createFile(marker);
-        }
-        var server = servers.getObject();
-        server.setPagingProvider(pages.getObject().paging);
-        server.setDefaultPreferReturn(PreferReturnEnum.MINIMAL);
-        server.getFhirContext().setParserErrorHandler(new StrictErrorHandler());
-        server.getFhirContext().getParserOptions().setStripVersionsFromReferences(false);
-        if (!server.getInterceptorService().registerInterceptor(pages.getObject())
-                || !server.getInterceptorService().registerInterceptor(new FhirAuthorization(storage, checks))) {
-            throw new IllegalStateException("FHIR authorization registration failed");
-        }
-        ready = true;
+    FhirRequestFilter(FhirConfiguration configuration, @Lazy Storage storage) {
+        this.configuration = configuration;
+        this.storage = storage;
     }
 
     @Override
@@ -72,7 +45,7 @@ public class FhirInterceptor implements Filter {
         reply.setCharacterEncoding("UTF-8");
         reply.setHeader("Cache-Control", "no-store");
         try {
-            if (!ready) {
+            if (!configuration.isReady()) {
                 throw new Refused(503);
             }
             String path = http.getRequestURI();
@@ -109,7 +82,7 @@ public class FhirInterceptor implements Filter {
             if (Collections.list(http.getHeaders("If-Match")).size() > 1) {
                 throw new Refused(400);
             }
-            if (!clinical.tryAcquire()) {
+            if (!clinicalSlots.tryAcquire()) {
                 throw new Refused(503);
             }
             // Reserve capacity for reader callbacks. Hold the clinical lock until
@@ -126,11 +99,11 @@ public class FhirInterceptor implements Filter {
                 if (clinicalLock.isHeldByCurrentThread()) {
                     clinicalLock.unlock();
                 }
-                clinical.release();
+                clinicalSlots.release();
             }
         } catch (Exception e) {
             int status = 400;
-            if (e instanceof ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException failure) {
+            if (e instanceof BaseServerResponseException failure) {
                 status = failure.getStatusCode();
             }
             if (reply.isCommitted()) {

@@ -1,8 +1,14 @@
 package healthcare;
 
+import ca.uhn.fhir.interceptor.model.PrePatchDetails;
+import ca.uhn.fhir.rest.api.PatchTypeEnum;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.io.IOException;
 
 import static healthcare.Authorization.*;
 
@@ -10,13 +16,13 @@ import static healthcare.Authorization.*;
 public class WriteChecks {
     private final Storage storage;
 
-    static class Expected {
+    static class AuthorizedChange {
         final String action;
         final ObjectNode current;
         final ObjectNode proposed;
-        boolean checked;
+        private boolean verified;
 
-        Expected(String action, ObjectNode current, ObjectNode proposed) {
+        AuthorizedChange(String action, ObjectNode current, ObjectNode proposed) {
             this.action = action;
             this.current = current;
             this.proposed = proposed;
@@ -31,9 +37,46 @@ public class WriteChecks {
         return "W/\"" + resource.at("/meta/versionId").asText() + "\"";
     }
 
-    static Expected authorize(Authorization auth, String action, ObjectNode current,
-                              ObjectNode proposed, String ifMatch) {
-        boolean matched = current != null && etag(current).equals(ifMatch);
+    void authorizePatch(Interaction interaction, PrePatchDetails patch) {
+        if (patch.getPatchType() != PatchTypeEnum.JSON_PATCH
+                || !storage.encode(patch.getResource()).equals(interaction.current)) {
+            throw new Refused(403);
+        }
+        interaction.auth.require("read", target(interaction.current));
+        interaction.patchAuthorized = true;
+        // HAPI can overwrite a patched ID with the URL ID before the update hook.
+        try {
+            var operations = json.readTree(patch.getPatchBody());
+            if (!operations.isArray()) {
+                throw new Refused(400);
+            }
+            for (var operation : operations) {
+                String op = operation.path("op").asText();
+                String path = operation.path("path").asText();
+                if (!op.equals("test") && (path.isEmpty() || path.equals("/id") || path.equals("/resourceType"))
+                        || op.equals("move") && operation.path("from").asText().equals("/id")) {
+                    throw new Refused(400);
+                }
+            }
+        } catch (IOException e) {
+            throw new Refused(400);
+        }
+    }
+
+    void authorizeWrite(Interaction interaction, String action, IBaseResource previous, IBaseResource next) {
+        if (interaction.change != null || previous != null && !storage.encode(previous).equals(interaction.current)) {
+            throw new Refused(409);
+        }
+        if (next != null) {
+            storage.validate(next);
+            if (previous != null && (!previous.fhirType().equals(next.fhirType())
+                    || !previous.getIdElement().getIdPart().equals(next.getIdElement().getIdPart()))) {
+                throw new Refused(400);
+            }
+        }
+        var current = interaction.current;
+        var proposed = next == null ? null : storage.encode(next);
+        boolean matched = current != null && etag(current).equals(interaction.clientIfMatch);
         var resource = current == null ? json.createObjectNode() : target(current);
         var context = json.createObjectNode().put("versionMatched", matched);
         if (proposed != null) {
@@ -44,17 +87,31 @@ public class WriteChecks {
                 context.set("changedPaths", Changes.between(current, proposed));
             }
         }
-        if (!auth.allowed(action, resource, context)) {
+        if (!interaction.auth.allowed(action, resource, context)) {
             throw new Refused(403);
         }
-        if (ifMatch != null && !matched) {
+        if (interaction.clientIfMatch != null && !matched) {
             throw new Refused(412);
         }
-        return new Expected(action, current, proposed);
+        var change = new AuthorizedChange(action, current, proposed);
+        interaction.change = change;
+        requireVerificationBeforeCommit(change, interaction);
     }
 
-    void check(Expected change, String action, IBaseResource previous, IBaseResource next) {
-        if (!change.action.equals(action) || change.checked) {
+    private static void requireVerificationBeforeCommit(AuthorizedChange change, Interaction interaction) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void beforeCommit(boolean readOnly) {
+                if (!change.verified || change.proposed != null && interaction.etag == null) {
+                    throw new Refused(409);
+                }
+            }
+        });
+    }
+
+    void verifyChange(Interaction interaction, String action, IBaseResource previous, IBaseResource next) {
+        var change = interaction.change;
+        if (change == null || !change.action.equals(action) || change.verified) {
             throw new Refused(409);
         }
         if (previous != null) {
@@ -65,12 +122,31 @@ public class WriteChecks {
             }
         }
         if (next != null) {
-            verify(change, storage.encode(next));
+            verifyContent(change, storage.encode(next));
         }
-        change.checked = true;
+        change.verified = true;
     }
 
-    static void verify(Expected change, ObjectNode stored) {
+    void verifyStoredResource(Interaction interaction, IBaseResource representation) {
+        var change = interaction.change;
+        var proposed = change.proposed;
+        String id = proposed.has("id") ? proposed.get("id").asText() : representation.getIdElement().getIdPart();
+        var stored = storage.existing(proposed.path("resourceType").asText(), id);
+        verifyContent(change, stored);
+        // HAPI skips the precommit update hook for an unchanged PUT.
+        if (stored.equals(change.current)) {
+            change.verified = true;
+        }
+        interaction.etag = etag(stored);
+        if (representation != null && !stored.equals(storage.encode(representation))) {
+            throw new Refused(409);
+        }
+        if (interaction.returnRepresentation && interaction.auth.canRead(stored, null)) {
+            interaction.authorizedResource = stored;
+        }
+    }
+
+    private static void verifyContent(AuthorizedChange change, ObjectNode stored) {
         var actual = Changes.effective(stored);
         if (change.current == null && !change.proposed.has("id")) {
             actual.remove("id");

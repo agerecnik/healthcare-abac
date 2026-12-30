@@ -18,11 +18,12 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 class Refused extends BaseServerResponseException {
-    final int status;
-
     Refused(int status) {
         super(status, "FHIR request refused");
-        this.status = status;
+    }
+
+    static int safeStatus(int status) {
+        return status == 404 || status == 410 ? 403 : status;
     }
 }
 
@@ -50,7 +51,6 @@ class Authorization {
     final String token;
     private final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
     private int remainingDecisions = 1500;
-    String scope;
     JsonNode pendingTypes;
 
     Authorization(String token, boolean reader) {
@@ -105,7 +105,15 @@ class Authorization {
         }
     }
 
+    boolean canRead(ObjectNode resource, String lookupScope) {
+        return allowed("read", target(resource), json.createObjectNode(), lookupScope);
+    }
+
     boolean allowed(String action, ObjectNode resource, ObjectNode context) {
+        return allowed(action, resource, context, null);
+    }
+
+    boolean allowed(String action, ObjectNode resource, ObjectNode context, String scope) {
         var body = json.createObjectNode().put("action", "fhir." + action);
         body.set("resource", resource);
         body.set("context", context);

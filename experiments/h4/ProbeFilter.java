@@ -1,5 +1,6 @@
 package healthcare;
 
+import ca.uhn.fhir.parser.StrictErrorHandler;
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -7,9 +8,8 @@ import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.hl7.fhir.r4.model.Resource;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.annotation.Lazy;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -28,13 +28,17 @@ import static healthcare.Authorization.json;
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class ProbeFilter implements Filter {
-    @Autowired @Lazy Storage storage;
+    private Storage storage;
     private volatile boolean ready;
 
-    @EventListener(ApplicationReadyEvent.class)
-    public void start() throws IOException {
+    @EventListener
+    public void start(ApplicationReadyEvent event) throws IOException {
+        storage = event.getApplicationContext().getBean(Storage.class);
+        var parser = storage.fhir.newJsonParser().setParserErrorHandler(new StrictErrorHandler());
         for (var item : json.readTree(Files.readString(Path.of("/private/resources.json")))) {
-            storage.dao(item.get("resourceType").asText()).update(storage.parse(item));
+            var resource = (Resource) parser.parseResource(item.toString());
+            storage.validate(resource);
+            storage.dao(resource.fhirType()).update(resource);
         }
         ready = true;
     }
@@ -78,7 +82,7 @@ public class ProbeFilter implements Filter {
                 Files.writeString(Path.of("/faults", id), String.join(" ", trace.events));
             }
         } catch (Refused e) {
-            reply.setStatus(e.status);
+            reply.setStatus(e.getStatusCode());
         }
     }
 }
