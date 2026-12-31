@@ -41,43 +41,52 @@ class Changes {
                 compare(changes, child, oldValue.path(name), newValue.path(name));
             }
         } else if (oldValue.isArray() && newValue.isArray()) {
-            int common = Math.min(oldValue.size(), newValue.size());
-            int start = 0;
-            while (start < common && oldValue.get(start).equals(newValue.get(start))) {
-                start++;
-            }
-            int suffix = 0;
-            while (suffix < common - start && oldValue.get(oldValue.size() - suffix - 1)
-                    .equals(newValue.get(newValue.size() - suffix - 1))) {
-                suffix++;
-            }
-            // Ambiguous moves and insertions with edits cannot safely be described
-            // as changes to individual descendants at their old indexes.
-            if (oldValue.size() != newValue.size() && start + suffix < common) {
-                record(changes, path, "replace");
-                return;
-            }
-            if (oldValue.size() == newValue.size()) {
-                var operation = movement(oldValue, newValue);
-                if (operation != null) {
-                    record(changes, path, operation);
-                    return;
-                }
-            }
-            for (int i = start; i < Math.max(oldValue.size(), newValue.size()) - suffix; i++) {
-                String item = path + "[" + i + "]";
-                if (i >= common - suffix) {
-                    record(changes, item, newValue.size() > oldValue.size() ? "add" : "remove");
-                } else {
-                    compare(changes, item, oldValue.get(i), newValue.get(i));
-                }
-            }
+            compareArray(changes, path, oldValue, newValue);
         } else {
-            record(changes, path, oldValue.isMissingNode() ? "add" : newValue.isMissingNode() ? "remove" : "replace");
+            String operation = "replace";
+            if (oldValue.isMissingNode()) {
+                operation = "add";
+            } else if (newValue.isMissingNode()) {
+                operation = "remove";
+            }
+            record(changes, path, operation);
         }
     }
 
-    private static String movement(JsonNode oldValue, JsonNode newValue) {
+    private static void compareArray(ArrayNode changes, String path, JsonNode before, JsonNode after) {
+        if (before.size() == after.size()) {
+            String movement = detectMovement(before, after);
+            if (movement != null) {
+                record(changes, path, movement);
+                return;
+            }
+            for (int i = 0; i < before.size(); i++) {
+                compare(changes, path + "[" + i + "]", before.get(i), after.get(i));
+            }
+            return;
+        }
+
+        // A single run of insertions or removals leaves the rest of the array unchanged.
+        // If edits overlap the shift, a grant on individual descendants is insufficient.
+        int common = Math.min(before.size(), after.size());
+        int start = 0;
+        while (start < common && before.get(start).equals(after.get(start))) {
+            start++;
+        }
+        for (int i = 1; i <= common - start; i++) {
+            if (!before.get(before.size() - i).equals(after.get(after.size() - i))) {
+                record(changes, path, "replace");
+                return;
+            }
+        }
+        String operation = after.size() > before.size() ? "add" : "remove";
+        int count = Math.abs(after.size() - before.size());
+        for (int i = start; i < start + count; i++) {
+            record(changes, path + "[" + i + "]", operation);
+        }
+    }
+
+    private static String detectMovement(JsonNode oldValue, JsonNode newValue) {
         var displaced = new HashMap<JsonNode, Integer>();
         var replacements = new HashMap<JsonNode, Integer>();
         for (int i = 0; i < oldValue.size(); i++) {

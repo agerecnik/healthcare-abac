@@ -88,7 +88,6 @@ services:
     depends_on:
       setup: {condition: service_completed_successfully}
     volumes:
-      - archive:/data
       - orthanc-config:/private:ro
       - ./config:/config:ro
     healthcheck:
@@ -103,7 +102,6 @@ volumes:
   client-data:
   fhir-data:
   identity:
-  archive:
 
 networks:
   policy:

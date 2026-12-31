@@ -43,6 +43,6 @@ def instances(target):
         raise Refused()
     ids = find("Instance", {UID_TAGS[key]: value for key, value in target.items()})
     rows = [facts(get("/instances/" + key + "/simplified-tags")) for key in ids]
-    if any(any(row[key] != value for key, value in target.items()) for row in rows):
+    if any(row[key] != value for row in rows for key, value in target.items()):
         raise Refused()
     return rows

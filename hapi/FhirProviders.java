@@ -56,7 +56,10 @@ public class FhirProviders {
     public Bundle transaction(RequestDetails request, @TransactionParam Bundle bundle) {
         var entries = bundle.getEntry();
         boolean batch = bundle.getType() == BATCH;
-        if (!batch && bundle.getType() != TRANSACTION || entries.isEmpty() || entries.size() > 50
+        if (!batch && bundle.getType() != TRANSACTION) {
+            throw new Refused(400);
+        }
+        if (entries.isEmpty() || entries.size() > 50
                 || entries.stream().anyMatch(entry -> !entry.getRequest().hasMethod())) {
             throw new Refused(400);
         }
@@ -78,13 +81,14 @@ public class FhirProviders {
         var pending = json.createArrayNode();
         var fullUrls = new HashSet<String>();
         for (var entry : bundle.getEntry()) {
-            var op = entry.getRequest();
-            if (!op.hasUrl() || entry.hasFullUrl() && !fullUrls.add(entry.getFullUrl())) {
+            var entryRequest = entry.getRequest();
+            if (!entryRequest.hasUrl() || entry.hasFullUrl() && !fullUrls.add(entry.getFullUrl())) {
                 throw new Refused(400);
             }
-            if (op.getMethod() != GET) {
+            if (entryRequest.getMethod() != GET) {
                 writes.addEntry(entry);
-                pending.addObject().put("type", op.getUrl().split("/", 2)[0]).put("method", op.getMethod().toCode());
+                pending.addObject().put("type", entryRequest.getUrl().split("/", 2)[0])
+                        .put("method", entryRequest.getMethod().toCode());
             }
         }
         // Attribute callbacks can only see committed facts.
@@ -94,7 +98,8 @@ public class FhirProviders {
 
     private Bundle executeMixedTransaction(ServletRequestDetails request, BundleState state,
                                            Bundle input, Bundle writes) {
-        // Native transaction GETs run after commit and turn read failures into entry statuses.
+        // HAPI 8.12 runs transaction GETs after commit and reports failures as entry statuses.
+        // Invoke its read bindings inside the write transaction so a failed GET rolls everything back.
         return new TransactionTemplate(transactions.getObject()).execute(status -> {
             var dao = storage.getObject().daos.<Bundle, Object>getSystemDao();
             var result = dao.transactionNested(request, writes);
@@ -142,14 +147,15 @@ public class FhirProviders {
 
     private BundleEntryComponent readInTransaction(ServletRequestDetails request, BundleEntryComponent entry) {
         prepareEntry(BundleState.of(request), entry);
-        var sub = ServletRequestUtil.getServletSubRequestDetails(
+        var readRequest = ServletRequestUtil.getServletSubRequestDetails(
                 request, entry.getRequest().getUrl(), "GET", ArrayListMultimap.create());
         var server = request.getServer();
-        if (!(server.determineResourceMethod(sub, sub.getRequestPath()) instanceof BaseResourceReturningMethodBinding binding)) {
+        var method = server.determineResourceMethod(readRequest, readRequest.getRequestPath());
+        if (!(method instanceof BaseResourceReturningMethodBinding binding)) {
             throw new Refused(403);
         }
-        sub.setRestOperationType(binding.getRestOperationType(sub));
-        var resource = (Resource) binding.doInvokeServer(server, sub);
+        readRequest.setRestOperationType(binding.getRestOperationType(readRequest));
+        var resource = (Resource) binding.doInvokeServer(server, readRequest);
         var result = new BundleEntryComponent().setResource(resource);
         result.getResponse().setStatus("200 OK");
         return result;
@@ -165,8 +171,8 @@ public class FhirProviders {
         state.beginTransaction(bundle);
         var targets = new HashSet<String>();
         for (var entry : bundle.getEntry()) {
-            var op = entry.getRequest();
-            if (op.getMethod() != POST && op.getMethod() != GET && !targets.add(op.getUrl())) {
+            var method = entry.getRequest().getMethod();
+            if (method != POST && method != GET && !targets.add(entry.getRequest().getUrl())) {
                 throw new Refused(400);
             }
             prepareEntry(state, entry);
@@ -183,7 +189,7 @@ public class FhirProviders {
         }
         if (parts.length == 2) {
             String query = parts[1];
-            if (!collection || query.length() > 4096 || query.contains("?")
+            if (!collection || query.length() > FhirRequestFilter.MAX_QUERY_LENGTH || query.contains("?")
                     || Arrays.stream(query.split("&")).anyMatch(pair -> !pair.contains("="))) {
                 throw new Refused(400);
             }
@@ -191,41 +197,50 @@ public class FhirProviders {
     }
 
     private void prepareEntry(BundleState state, BundleEntryComponent entry) {
-        var op = entry.getRequest();
-        String url = op.getUrl();
+        var entryRequest = entry.getRequest();
+        String url = entryRequest.getUrl();
         var resource = entry.getResource();
-        if (!op.hasUrl() || op.hasIfNoneExist() || op.hasIfNoneMatch() || op.hasIfModifiedSince()
-                || op.hasExtension() || resource instanceof Bundle
+        if (!entryRequest.hasUrl() || entryRequest.hasIfNoneExist() || entryRequest.hasIfNoneMatch()
+                || entryRequest.hasIfModifiedSince() || entryRequest.hasExtension() || resource instanceof Bundle
                 || entry.hasFullUrl() && !entry.getFullUrl().matches("urn:uuid:[a-fA-F0-9-]{36}")) {
             throw new Refused(400);
         }
         var interaction = state.prepare(entry);
-        if (op.getMethod() == GET) {
+        if (entryRequest.getMethod() == GET) {
             if (resource != null) {
                 throw new Refused(400);
             }
             validateReadUrl(url);
             return;
         }
-        if (op.getMethod() == POST) {
+        if (entryRequest.getMethod() == POST) {
             if (!url.matches(TYPE) || resource == null || !url.equals(resource.fhirType())) {
                 throw new Refused(400);
             }
             return;
         }
+        prepareInstanceWrite(entry, interaction);
+    }
+
+    private void prepareInstanceWrite(BundleEntryComponent entry, Interaction interaction) {
+        var entryRequest = entry.getRequest();
+        String url = entryRequest.getUrl();
+        var resource = entry.getResource();
         if (!url.matches(INSTANCE)) {
             throw new Refused(400);
         }
         String[] parts = url.split("/");
-        switch (op.getMethod()) {
+        String type = parts[0];
+        String id = parts[1];
+        switch (entryRequest.getMethod()) {
             case PUT -> {
-                if (resource == null || !resource.fhirType().equals(parts[0])
-                        || resource.hasId() && !parts[1].equals(resource.getIdElement().getIdPart())) {
+                if (resource == null || !resource.fhirType().equals(type)
+                        || resource.hasId() && !id.equals(resource.getIdElement().getIdPart())) {
                     throw new Refused(400);
                 }
             }
             case PATCH -> {
-                if (!(resource instanceof Binary binary) || !"application/json-patch+json".equals(binary.getContentType())) {
+                if (!(resource instanceof Binary binary) || !FhirRequestFilter.JSON_PATCH.equals(binary.getContentType())) {
                     throw new Refused(415);
                 }
             }
@@ -236,8 +251,8 @@ public class FhirProviders {
             }
             default -> throw new Refused(400);
         }
-        interaction.current = storage.getObject().existing(parts[0], parts[1]);
+        interaction.current = storage.getObject().existing(type, id);
         // Check the client's original precondition after authorization, just like direct writes.
-        op.setIfMatch(WriteChecks.etag(interaction.current));
+        entryRequest.setIfMatch(WriteChecks.etag(interaction.current));
     }
 }

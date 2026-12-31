@@ -81,12 +81,16 @@ class Storage {
         return rows;
     }
 
-    private List<ObjectNode> search(String type, Map<String, List<String>> filters) {
+    // Private attribute searches and include expansion use the same bounded JPA query.
+    List<IBaseResource> search(String type, String parameter, String value, SearchParameterMap includes) {
         var parameters = new SearchParameterMap().setLoadSynchronousUpTo(MAX_CANDIDATES + 1);
         var dao = dao(type);
-        dao.translateRawParameters(filters, parameters);
-        var results = dao.search(parameters, new SystemRequestDetails());
-        return candidates(results).stream().map(this::encode).toList();
+        dao.translateRawParameters(Map.of(parameter, List.of(value)), parameters);
+        if (includes != null) {
+            parameters.setIncludes(includes.getIncludes());
+            parameters.setRevIncludes(includes.getRevIncludes());
+        }
+        return candidates(dao.search(parameters, new SystemRequestDetails()));
     }
 
     JsonNode attributes(JsonNode request) {
@@ -98,7 +102,8 @@ class Storage {
         }
         List<ObjectNode> rows;
         if (lookup.has("parameter")) {
-            rows = search(type, Map.of(lookup.get("parameter").asText(), List.of(value)));
+            rows = search(type, lookup.get("parameter").asText(), value, null).stream()
+                    .map(this::encode).toList();
         } else {
             if (!value.matches(type + "/[A-Za-z0-9.-]{1,64}")) {
                 throw new Refused(403);

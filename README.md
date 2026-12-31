@@ -1,6 +1,6 @@
-# Healthcare ABAC
+# Healthcare ABAC MVP
 
-Use Docker with Linux containers and Docker Compose v2 (tested with v2.31.0-desktop.2). Run these commands from the repository root in PowerShell or Bash. Allow several minutes for the first build and HAPI startup. The two stacks were tested together with 3.75 GiB available to Docker. All data is synthetic.
+Use Docker with Linux containers and Compose v2 (tested with v2.31.0-desktop.2). Run the commands from the repository root in PowerShell or Bash. All data is synthetic. Allow several minutes for the first build and HAPI startup.
 
 ## Run the demo
 
@@ -9,7 +9,7 @@ docker compose up -d --build --wait
 docker compose run --rm --build demo
 ```
 
-Alice is a clinician at Hospital A and belongs to Patient A's CareTeam. The demo prints expected and actual HTTP statuses. Patient A and MR study A should return 200. Patient B and MR study B should return 403. A mismatch fails the command.
+Alice belongs to Patient A's CareTeam. The client should report 200 for Patient A and MR study A, and 403 for Patient B and MR study B. It exits nonzero on any mismatch.
 
 ## Run all tests
 
@@ -17,9 +17,7 @@ Alice is a clinician at Hospital A and belongs to Patient A's CareTeam. The demo
 docker compose -p healthcare-abac-tests -f compose.test.yaml run --rm --build tests
 ```
 
-This builds and starts a separate stack with no published ports. It runs TypeScript and Python unit tests, real SAPL policies and HTTP tests, including a same-token CareTeam removal and restoration, storage inspection, rollback and simulated dependency failures. The command ends with `OK` or exits nonzero.
-
-Run one suite at a time per test project. The test project has its own credentials and writable policy copy. HAPI and Orthanc use temporary storage in this project only. Test health checks restart reused clinical containers when necessary. The runner verifies the starting FHIR history and instance counts on every run, including after an interruption.
+The test project publishes no ports. It has separate credentials, a writable copy of the policies and temporary clinical stores. Each run verifies the starting resources and instances. Look for the unit test summary and a final `OK`. Run one suite at a time.
 
 ## Inspect and stop
 
@@ -30,11 +28,13 @@ docker compose down
 docker compose -p healthcare-abac-tests -f compose.test.yaml down -v
 ```
 
-Normal shutdown retains demo data and credentials. The last command deletes **only the separate test project's volumes**.
+Normal shutdown preserves demo data and credentials. The last command removes **only the separate test project's volumes**. If startup fails, check that port 8180 is free and Docker has enough memory. On a small laptop, stop the demo before running tests. After an interrupted test run, repeat the test command.
 
 ## Try a request
 
-Only Keycloak is published, at [localhost:8180](http://localhost:8180/realms/healthcare/account/). Print the generated local human login with `docker compose run --rm demo demo.py login`. The public `clinical` client uses authorization code with S256 PKCE, issuer `http://localhost:8180/realms/healthcare` and redirect URI `http://localhost:8180/realms/healthcare/account/`. For scripted requests the demo obtains a short-lived access token from the local `automation` client and sends it as a bearer token.
+Only Keycloak is published, on `127.0.0.1:8180`. Use `docker compose run --rm demo demo.py login` to print the generated local human login for the [account console](http://localhost:8180/realms/healthcare/account/). The `clinical` client uses authorization code with S256 PKCE, issuer `http://localhost:8180/realms/healthcare` and the account console URL as its redirect URI.
+
+The demo client obtains a bearer token from the `automation` client and sends a GET inside the private network. Supply a user, service and path relative to `/fhir` or `/dicom-web`.
 
 ```sh
 docker compose run --rm demo demo.py bob fhir "/Patient?_count=1"
@@ -42,69 +42,60 @@ docker compose run --rm demo demo.py nancy fhir /Observation/a
 docker compose run --rm demo demo.py alice dicom "/studies?limit=1"
 ```
 
-Use a path relative to `http://hapi:8080/fhir` or `http://orthanc:8042/dicom-web`. Other accounts include `admin` and `visitor`. Bob can read A through Hospital A and B through his CareTeam. Only B's images are available to him.
+Bob can read Patient A through his affiliation and Patient B through his CareTeam. Only B's images are available to him. Nancy is a nurse on A's team. Other accounts include `admin` and `visitor`.
+
+## How authorization works
+
+| Component | Responsibility |
+| --- | --- |
+| Keycloak | Issues user tokens and separate service tokens for private attribute readers. |
+| HAPI FHIR R4 | Routes requests, parses resources, runs JPA operations and serializes responses. The request filter and interceptor enforce decisions before disclosure and commit. |
+| Orthanc | Stores DICOM instances. Python hooks authorize DICOMweb requests and incoming parts. The native plugin handles DICOMweb and multipart data. A small SDK hook preserves repeated QIDO fields. |
+| ABAC service | Checks server credentials and signed token claims, builds the policy input and supplies requested attributes. |
+| SAPL | Evaluates the rules in [policies](policies/) for the verified subject, action, resource and environment. |
+
+Clients call HAPI or Orthanc directly. After authentication the server sends each decision to private `POST /v1/authorize` with its credentials, the original token, a fresh request ID, the action, selected resource facts and any change context. SAPL requests further facts through a URL valid for that decision. Only a valid HTTP 200 response with a matching ID and explicit `PERMIT` grants access.
+
+A direct denial returns 403. A denied search candidate is omitted. Failed or unfinished attribute callbacks invalidate the decision and cause 503, aborting an affected query or write. A completed negative membership check is a valid result. Lookups can be shared within one page or DICOM query. Every new request rechecks access.
 
 ## Change a policy
 
-Try `docker compose run --rm demo demo.py nancy fhir /Organization/hospital-a` (403). Save the following as `policies/organization.sapl`. The configured fields already include Organization.active.
+Run `docker compose run --rm demo demo.py nancy fhir /Organization/hospital-a` and expect 403. Copy [tests/organization.sapl](tests/organization.sapl) to `policies/organization.sapl`. The rule grants nurses read access when `resource.currentResource.active == true`. SAPL watches the directory. After reload, repeat the request and expect 200. Remove the copy and confirm 403 before running the tests. No image rebuild is needed.
 
-```sapl
-policy "Nurses read active organizations"
-permit
-    action == "fhir.read";
-    resource.resourceType == "Organization";
-    "nurse" in subject.roles;
-    resource.currentResource.active == true;
-```
+## Configure another FHIR resource
 
-SAPL watches the mounted directory. Wait a few seconds and repeat the request (200). Remove the file and repeat the request to verify denial (403). Keep the sample policies unmodified when running the acceptance tests. Edit `config/attributes.json` for field paths, named searches, additional tags and archive issuer mappings. Restart HAPI, Orthanc and ABAC after configuration changes.
+Use [config/attributes.json](config/attributes.json) and the [Condition test policy](tests/condition.sapl) as a worked example.
 
-For a second example, see `tests/condition.sapl`. The test installs this rule temporarily and uses the configured Condition subject and paired clinical status codings. It verifies direct reads, filtered search, membership removal and policy removal. Neither test rule is enabled in the demo.
+1. In `fields`, list the R4 JSON paths needed by the rule. Condition selects `subject.reference`, `clinicalStatus.coding.system` and `clinicalStatus.coding.code`. Repeated codings retain their system and code together.
+2. For team checks, set `careTeamPatient.Condition` to `subject.reference`. The resolver checks a local Patient reference, a unique current Practitioner and membership on the same active CareTeam. Patient itself uses `resourceId`.
+3. If needed, add a named `lookups` entry with its resource type, selected fields, optional search parameter and a trusted `source` such as `resource.currentResource.subject.reference`. Restart HAPI, Orthanc and ABAC after configuration edits.
+4. Grant the relevant actions in SAPL. Search permission and permission to read each result are separate. The Condition rule permits nurses to search and read active Conditions on their team. It runs only in the isolated test. Other HAPI-supported R4 types use the same configuration and hooks.
 
-## How decisions work
+## Supported requests
 
-HAPI and Orthanc authenticate before clinical processing. Each decision sends `POST /v1/authorize` to ABAC with the original bearer token, `X-Server`, `X-Server-Key` and JSON containing `requestId`, `action`, `resource` and optional `context`. A page can supply a private `scope` for lookup reuse. Transactions identify pending writes. Only HTTP 200 with exactly the same `requestId` and `decision` equal to `PERMIT` grants access. ABAC calls the [SAPL decision API](https://sapl.io/docs/4.1.4/6_1_HTTPApi/) on a private network. SAPL requests attributes on demand through a single-decision URL. Separate Keycloak reader clients access only the configured lookup endpoints. A named lookup can take a `source` path such as `resource.currentResource.subject.reference`. The lookup returns selected fields for a local read or a configured search.
+**FHIR** uses R4 JSON under `/fhir`.
 
-FHIR accepts R4 JSON and JSON Patch. Use `If-Match: W/"version"` for restricted writes. JSON Patch requires read access to the current resource before operations can inspect its values. A write-only client can submit a PUT. A Bundle PATCH uses a Binary containing base64 JSON Patch. XML and FHIRPath Patch are closed. Use relative local references such as `Patient/a`. An explicitly inactive Practitioner cannot establish membership or affiliation. Date-only periods use UTC and include the entire end date.
+| Interaction | Behavior |
+| --- | --- |
+| Read, version read and instance `$meta` | Read checks the requested representation. Version reads also require history permission and access to the current resource. |
+| POST create, PUT replace, JSON Patch and DELETE | PUT and PATCH require an existing target. Direct PUT needs the matching ID. Use the current weak ETag in `If-Match` for field-restricted updates. PATCH requires read permission before evaluation. |
+| Type search and history | GET `/{type}` or form POST to `/{type}/_search`. GET instance, type or system history. Use basic named filters, `_id`, `_count` and one-hop named `_include` or `_revinclude` on searches. History accepts `_count`. |
+| Batch and transaction | POST a Bundle to `/fhir` with relative entry URLs. Use `request.ifMatch` and a Binary with base64 JSON Patch for PATCH. Use unique `urn:uuid:` full URLs for references to new resources. |
 
-HAPI handles direct reads, version reads, instance `$meta` and direct writes. A direct PUT must include the same logical `id` in the resource and URL. HAPI returns absolute, versioned `Location` headers on creation. Use the returned ETag for the next update. Write responses default to an empty body. With `Prefer: return=representation`, the server also checks read access to the stored version. A read denial suppresses the body and an evaluation failure rolls back the write. The strict R4 parser and required top-level element checks do not provide full profile validation.
+Write checks compare effective changes and the stored version. Writes default to an empty body. `Prefer: return=representation` requires a separate read decision on the stored version. A denial suppresses the body. An evaluation failure rolls back the write.
 
-HAPI also handles type searches and instance, type and system history. Use GET or send an `application/x-www-form-urlencoded` POST to `/{type}/_search`. Searches accept basic named parameters, `_id`, `_count` and one-hop named `_include` and `_revinclude`. History accepts `_count`. For example, try `/Patient?_count=1&_revinclude=Observation:subject` with Bob's token.
+Follow the `next` link with GET and the same bearer token. Each page reruns the query and filters before filling the page. Only visible matches contribute includes. Each included resource needs permission. History checks current and historical access and omits deleted resources. There is no total.
 
-The server checks permission for the query, then checks each match before filling the page. History requires read access to both the current resource and the returned version. Deleted resources and deletion records are omitted. Only visible matches can contribute includes, and each included resource needs its own read permission. If an authorization dependency fails, the whole page fails.
+Each Bundle entry needs authorization. HAPI executes batch entries serially, writes before reads, with independent outcomes in input order. Malformed Bundles can fail as a whole. In mixed transactions the coordinator runs explicit reads against the final uncommitted changes. A denied or failed explicit read rolls back all writes. Lookups that could depend on an uncommitted change fail conservatively by resource type.
 
-Follow the Bundle link with `relation` equal to `next` using GET and the same bearer token. Links can be absolute and may also include `self`. There is no total. A next link requires another readable match. Each continuation reruns the original query and rechecks authorization, so data or permission changes can change later pages. The server keeps up to 500 continuations in memory for 120 seconds each, bound to a token fingerprint. Expired, evicted or invalid continuations require a new search. The server also bounds the record of previously returned IDs or versions to 500. If frequent changes push a query past that limit, restart the search.
-
-## FHIR Bundles
-
-POST an R4 JSON Bundle of type `batch` or `transaction` to `/fhir`. Use relative entry URLs such as `Patient/a`, `Patient/a/_history/1`, `Patient/a/$meta` or `Observation?subject=Patient/a&_include=Observation:subject`. Each entry requires its own permission after the Bundle decision. Supply the current weak ETag in `entry.request.ifMatch` for restricted changes. For a PATCH entry use a Binary with `contentType` equal to `application/json-patch+json`. PUT and PATCH require a live target. The server rejects nested Bundles, conditional creates, writes identified by a query and the `X-Transaction-Semantics` override.
-
-HAPI runs batch entries one at a time, with writes before reads, and returns results in input order. Check each `entry.response.status` by its numeric code. A malformed Bundle that cannot be parsed, a missing method or a denied Bundle can fail the entire request. In a valid batch an entry denial or a failed authorization lookup affects that entry alone. If HAPI retries an entry, the server evaluates it again using the original client `ifMatch`, including when the client omitted it.
-
-In a transaction, use unique `urn:uuid:` full URLs for references to new resources. HAPI resolves forward references and orders writes. Multiple writes to the same existing target are rejected. Explicit GET entries see the final changes within the transaction, even if a GET appeared first. A denied explicit read or a failed required lookup rolls back the writes. A successful search or history can still return an empty authorized page. Follow any next link as a separate GET after commit.
-
-With `Prefer: return=representation`, HAPI returns a write representation only if the caller may read the verified stored version. A read denial suppresses that representation. An authorization failure aborts the transaction or the individual batch entry. Response ETags can be used as `ifMatch` values on subsequent updates.
-
-The private attribute reader sees committed data. A lookup that could depend on an uncommitted write fails closed. This check is conservative across the entire resource type. A lookup checking only existence remains safe for updates to existing resources.
+**DICOMweb** uses `/dicom-web`. QIDO-RS filters studies, series and instances before applying offset and limit. WADO-RS retrieves a study, series or instance and supports `/metadata`. The sample rules require every requested instance to be MR. STOW-RS accepts multipart uploads at `/studies` or a specific study, with independent part decisions. Patient ID and issuer map to a unique FHIR Patient identifier through `archives.orthanc`. Configure extra scalar DICOM tags in `tags`.
 
 ## Limits
 
-Search query strings and form bodies are limited to 4,096 characters and 4,096 bytes respectively. FHIR pages default to 20 matches and allow up to 100. Selection is bounded to 500 candidates and a separate 500 candidates for include expansion. Batch and transaction Bundles accept up to 50 entries in a 1 MiB request body. Each clinical request, including all entries in a Bundle, has a 30-second budget. HAPI allows up to 1,500 ABAC calls per request, including authentication. ABAC allows up to 256 distinct FHIR lookups per scope. A large page can exhaust the time or lookup budget before reaching the candidate limit. In that case the server returns 503 without a partial page.
+- HAPI accepts strict JSON and checks required top-level fields. Full profile validation, XML and FHIRPath Patch, conditional writes, nested Bundles and repeated writes to one transaction target are unsupported. Native Orthanc downloads, DIMSE, frames, rendering and bulk data are closed.
+- HAPI admits four concurrent reads and eight waiting or active writes and Bundles. A fair lock makes writes and Bundles exclusive. Private callbacks bypass both gates but still need workers and database connections. Overload or an unavailable decision returns 503. Intermittent dependency latency remains possible.
+- A clinical request has a 30-second budget. HAPI allows 1,500 ABAC calls, 50 Bundle entries, 1 MiB request bodies and 4,096-character queries or 4,096-byte search forms. Pages default to 20 results, up to 100. Selection and include expansion each allow 500 candidates. Up to 500 token-bound continuations last 120 seconds. Restart an expired search.
+- ABAC allows 256 distinct lookups per scope and 500 scopes for 30 seconds. Orthanc serializes clinical requests. Query and retrieval buffers are bounded at 64 MiB. QIDO checks up to 500 rows and 2,000 instances. STOW checks up to 100 parts and 2,000 stored-instance comparisons.
+- This MVP uses one FHIR server and one archive with independent transactions. A concurrent change can affect the next request. It cannot revoke a transfer already underway. Token roles remain valid until expiry.
 
-ABAC can reuse attribute lookups within one FHIR page or DICOMweb query. A new page or Bundle entry gets fresh lookups. The cache holds up to 500 scopes across both servers, bound to the calling server and a fingerprint of the bearer token. Each scope expires 30 seconds after creation. At capacity, new scopes receive 503 and existing scopes keep their lookup budgets. The cache stores neither bearer tokens nor access decisions.
-
-DICOMweb uses DICOM JSON and native multipart retrieval. A small Orthanc SDK hook preserves repeated `includefield` values before Python converts query parameters to a dictionary. Query and retrieval buffers are bounded to 64 MiB. Queries can inspect 2,000 instances in total. STOW checks up to 100 parts and 2,000 stored-instance comparisons. Excess parts fail individually. Mixed outcomes return 202. An entirely denied upload returns 403, a conflict returns 409 and evaluation failure returns 503.
-
-### Concurrent clinical requests
-
-HAPI admits up to **four reads** and **eight writes or Bundles** after authentication. These separate limits include requests waiting for the lock. A full group immediately returns 503 to another request in that group. Four active readers still leave room for a writer. Admissions are per server, shared by all callers.
-
-Direct GETs, version reads, instance metadata, searches (including form POST), continuations and history share a fair read/write lock. Writes and all batches and transactions hold it exclusively, including read-only Bundles. A queued writer precedes later readers. The lock covers authorization, storage and response flushing. Waiting for the lock is limited to 15 seconds and consumes part of the authorization budget. A lock timeout returns 503.
-
-Private attribute callbacks authenticate separately and bypass both admission limits and the lock. They still need a Tomcat worker and may need a database connection. Four active reads can hold four of HAPI's ten connections while they wait for authorization. The measured Tomcat maximum was 200 workers. These are shared resources. Admission does not reserve a connection or a worker.
-
-On the development laptop, the two short four-client tests completed 8.23 and 13.33 successful nurse reads/s. At eight clients, 24 of 48 requests in each run received 503. Each of two sustained four-client runs returned one unexpected 403 in 480 requests. Follow-up checks did not reproduce the denial, and its cause is unknown. These measurements are specific to the laptop and synthetic workload. See [Phase 6B results and limits](PROGRESS.md#h4-phase-6b) for latency, resource use and the investigation.
-
-This is a single-server development setup. Orthanc continues to serialize its clinical requests. FHIR and archive reads use independent transactions. Access is checked for each request and cannot revoke a transfer already underway. Token roles remain valid until expiry. A concurrent change can affect the next request.
-
-If startup fails, check `docker compose ps -a` and `docker compose logs --tail 100`. Free port 8180, check that Docker is running Linux containers and allow memory for both JVM stacks. Re-run the first command after fixing startup. If an isolated test run was interrupted, rerun it or use the test-only cleanup command above.
+See [PROGRESS.md](PROGRESS.md) for HAPI lifecycle details, experimental findings and verification results.

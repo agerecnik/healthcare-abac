@@ -85,6 +85,20 @@ class Failures(ClinicalTest):
             self.status(503, fhir(self.alice, "/Observation"))
             self.status(200, fhir(self.admin, "/Patient/a"))
 
+    def test_failed_attribute_invalidates_decision(self):
+        for mode in ("failed-lookup-deny", "failed-lookup-permit"):
+            for path in ("/Patient/a", "/Observation"):
+                with self.subTest(mode=mode, path=path), fault(mode):
+                    result = self.status(503, fhir(self.nancy, path))
+                    self.assertNotIn(b'"entry"', result[1])
+        self.status(200, fhir(self.nancy, "/Patient/a"))
+
+    def test_reader_timeout_is_an_evaluation_failure(self):
+        for mode, caller, path in [("slow-practitioner", self.nancy, "/Patient/a"),
+                                   ("slow-chain", self.alice, "/Observation/a")]:
+            with self.subTest(mode=mode), fault(mode):
+                self.status(503, fhir(caller, path))
+
     def test_filter_failure_aborts_entire_query(self):
         for send, path in [(fhir, "/Patient"), (dicomweb, "/studies")]:
             with fault("filter"):

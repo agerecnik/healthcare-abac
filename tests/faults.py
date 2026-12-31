@@ -99,7 +99,8 @@ class Double(BaseHTTPRequestHandler):
                 if marker.exists():
                     return self.send(503, b"{}")
                 marker.touch()
-        if self.path == "/" + mode or (mode == "teams" and operation.get("name") == "teams"):
+        if self.path == "/" + mode or (mode in ("teams", "failed-lookup-deny", "failed-lookup-permit")
+                                       and operation.get("name") == "teams"):
             return self.send(503, b"{}")
         if self.path == "/sapl":
             if mode == "duplicate":
@@ -120,13 +121,21 @@ class Double(BaseHTTPRequestHandler):
         if self.path == "/sapl" and mode in ("obligations", "resource", "indeterminate"):
             reply = {"decision": "INDETERMINATE"} if mode == "indeterminate" else {"decision": "PERMIT", mode: [{}]}
             return self.send(200, json.dumps(reply).encode())
-        headers = {key: self.headers[key] for key in ("Content-Type", "Authorization", "X-Server", "X-Server-Key")
+        headers = {key: self.headers[key] for key in ("Content-Type", "Authorization", "X-Server", "X-Server-Key", "X-Trace")
                    if key in self.headers}
         connection = http.client.HTTPConnection(destination, timeout=16)
         try:
             connection.request("POST", endpoint, body=body, headers=headers)
             response = connection.getresponse()
             data = response.read()
+            if self.path == "/fhir" and mode == "slow-" + operation["name"]:
+                time.sleep(3.5)  # Hold the real result past the ABAC reader deadline.
+            if self.path == "/fhir" and mode == "slow-chain" and operation["name"] in ("practitioner", "patientExists"):
+                time.sleep(1.9)  # Both reads can succeed after the PDP has already replied.
+            if (self.path == "/sapl" and mode in ("failed-lookup-deny", "failed-lookup-permit")
+                    and operation["action"] == "fhir.read"):
+                # The PDP has already invoked the failing attribute callback.
+                return self.send(200, json.dumps({"decision": mode.split("-")[-1].upper()}).encode())
             if self.path == "/dicom" and response.status == 200 and json.loads(data) == []:
                 # Let the inspector distinguish a confirmed empty lookup from a denied read.
                 Path("/faults/empty").touch()

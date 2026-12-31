@@ -8,7 +8,6 @@ import ca.uhn.fhir.model.valueset.BundleEntrySearchModeEnum;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import ca.uhn.fhir.rest.api.server.IRestfulServer;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
-import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.server.BundleProviderWithNamedPages;
 import ca.uhn.fhir.rest.server.IPagingProvider;
 import ca.uhn.fhir.rest.server.IResourceProvider;
@@ -30,7 +29,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -57,16 +55,17 @@ public class AuthorizedPages {
     }
 
     static boolean handles(RequestDetails request) {
-        var op = request.getRestOperationType();
-        return op == SEARCH_TYPE || op == HISTORY_SYSTEM || op == HISTORY_TYPE || op == HISTORY_INSTANCE || op == GET_PAGE;
+        var operation = request.getRestOperationType();
+        return operation == SEARCH_TYPE || operation == HISTORY_SYSTEM || operation == HISTORY_TYPE
+                || operation == HISTORY_INSTANCE || operation == GET_PAGE;
     }
 
     static void checkRoute(RequestDetails request, HttpServletRequest http) {
         String path = http.getRequestURI();
         boolean get = http.getMethod().equals("GET");
         String type = request.getResourceName();
-        var op = request.getRestOperationType();
-        if (op == GET_PAGE) {
+        var operation = request.getRestOperationType();
+        if (operation == GET_PAGE) {
             var params = request.getParameters();
             var keys = new HashSet<>(params.keySet());
             keys.remove("_pretty");
@@ -76,14 +75,14 @@ public class AuthorizedPages {
                     || params.containsKey("_pretty") && !"true".equals(params.get("_pretty")[0])) {
                 throw new Refused(403);
             }
-        } else if (op == SEARCH_TYPE) {
+        } else if (operation == SEARCH_TYPE) {
             if (!(get && path.equals("/fhir/" + type)
                     || http.getMethod().equals("POST") && path.equals("/fhir/" + type + "/_search"))) {
                 throw new Refused(403);
             }
         } else {
-            String scope = op == HISTORY_SYSTEM ? "" : "/" + type;
-            if (op == HISTORY_INSTANCE) {
+            String scope = operation == HISTORY_SYSTEM ? "" : "/" + type;
+            if (operation == HISTORY_INSTANCE) {
                 String id = request.getId().getIdPart();
                 if (!id.matches("[A-Za-z0-9.-]{1,64}")) {
                     throw new Refused(403);
@@ -210,12 +209,7 @@ public class AuthorizedPages {
     private void include(Authorization auth, String scope, Storage store, PageQuery query,
                          List<IBaseResource> selected) {
         var ids = selected.stream().map(row -> row.getIdElement().getIdPart()).toList();
-        var dao = store.dao(query.type());
-        var params = new SearchParameterMap().setLoadSynchronousUpTo(MAX_CANDIDATES + 1);
-        dao.translateRawParameters(Map.of("_id", List.of(String.join(",", ids))), params);
-        params.setIncludes(query.filters().getIncludes());
-        params.setRevIncludes(query.filters().getRevIncludes());
-        var rows = Storage.candidates(dao.search(params, new SystemRequestDetails()));
+        var rows = store.search(query.type(), "_id", String.join(",", ids), query.filters());
         for (var row : rows) {
             if (ResourceMetadataKeyEnum.ENTRY_SEARCH_MODE.get(row) == BundleEntrySearchModeEnum.INCLUDE
                     && auth.canRead(store.encode(row), scope)) {

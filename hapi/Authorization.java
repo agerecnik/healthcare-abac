@@ -109,11 +109,17 @@ class Authorization {
         return allowed("read", target(resource), json.createObjectNode(), lookupScope);
     }
 
-    boolean allowed(String action, ObjectNode resource, ObjectNode context) {
-        return allowed(action, resource, context, null);
+    void require(String action, ObjectNode resource) {
+        require(action, resource, json.createObjectNode(), null);
     }
 
-    boolean allowed(String action, ObjectNode resource, ObjectNode context, String scope) {
+    void require(String action, ObjectNode resource, ObjectNode context, String scope) {
+        if (!allowed(action, resource, context, scope)) {
+            throw new Refused(403);
+        }
+    }
+
+    private boolean allowed(String action, ObjectNode resource, ObjectNode context, String scope) {
         var body = json.createObjectNode().put("action", "fhir." + action);
         body.set("resource", resource);
         body.set("context", context);
@@ -129,12 +135,6 @@ class Authorization {
             case "DENY" -> false;
             default -> throw new Refused(503);
         };
-    }
-
-    void require(String action, ObjectNode resource) {
-        if (!allowed(action, resource, json.createObjectNode())) {
-            throw new Refused(403);
-        }
     }
 
     // Traverse arrays in place so paired values, e.g. Coding.system and code, stay together.

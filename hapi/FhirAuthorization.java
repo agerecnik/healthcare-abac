@@ -27,9 +27,9 @@ public class FhirAuthorization {
     private final Storage storage;
     private final WriteChecks checks;
 
-    FhirAuthorization(Storage storage, WriteChecks checks) {
+    FhirAuthorization(Storage storage) {
         this.storage = storage;
-        this.checks = checks;
+        this.checks = new WriteChecks(storage);
     }
 
     @Hook(SERVER_INCOMING_REQUEST_POST_PROCESSED)
@@ -67,6 +67,8 @@ public class FhirAuthorization {
         if (operation == UPDATE || operation == PATCH || operation == DELETE) {
             interaction.current = storage.existing(request.getResourceName(), request.getId().getIdPart());
             if (operation != DELETE) {
+                // HAPI checks If-Match before prepatch. Pin its check to the locked version.
+                // WriteChecks still enforces the client's original condition after authorization.
                 request.setHeaders("If-Match", List.of(WriteChecks.etag(interaction.current)));
             }
         }
@@ -152,8 +154,9 @@ public class FhirAuthorization {
 
     private static byte[] readBody(HttpServletRequest http, boolean patch) throws IOException {
         String content = FhirRequestFilter.contentType(http);
-        if (patch ? !content.equals("application/json-patch+json")
-                : !List.of("application/json", "application/fhir+json").contains(content)) {
+        boolean supported = patch ? content.equals(FhirRequestFilter.JSON_PATCH)
+                : List.of("application/json", "application/fhir+json").contains(content);
+        if (!supported) {
             throw new Refused(415);
         }
         byte[] body = FhirRequestFilter.body(http, 1024 * 1024);

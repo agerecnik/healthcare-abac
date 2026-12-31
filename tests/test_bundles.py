@@ -18,6 +18,25 @@ class Bundles(ClinicalTest):
                 self.status(403, bundle(user, [patch_entry(path[1:], patch)]))
             self.assertEqual(self.read(path), before)
 
+    def test_authorized_patch_reaches_failing_test_operation(self):
+        path = "/Patient/a"
+        before = self.read(path)
+        self.assertTrue(before["active"])
+        patch = [{"op": "test", "path": "/active", "value": False}]
+        item = patch_entry(path[1:], patch, etag(before))
+
+        _, body, _ = self.status(400, bundle(self.nancy, [item]))
+        self.assertEqual(json.loads(body)["resourceType"], "OperationOutcome")
+        self.assertNotIn(b'"active"', body)
+        self.assertEqual(self.read(path), before)
+
+        _, body, _ = self.status(200, bundle(self.nancy, [item], "batch"))
+        row, = json.loads(body)["entry"]
+        self.assertEqual(statuses([row]), ["400"])
+        self.assertNotIn("resource", row)
+        self.assertNotIn("outcome", row["response"])
+        self.assertEqual(self.read(path), before)
+
     def test_batch_and_transaction(self):
         path = "/Patient/a"
         patient = self.read(path)

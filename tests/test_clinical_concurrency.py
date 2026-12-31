@@ -56,6 +56,21 @@ class ClinicalConcurrency(ClinicalTest):
                 for read in reads:
                     self.status(200, read.result())
 
+    def test_interrupted_bundle_releases_its_slot(self):
+        items = [entry("GET", "Patient/a"), entry("GET", "Patient/b")]
+        with ThreadPoolExecutor(10) as pool:
+            with hold_decisions("fhir.read", 1) as arrived:
+                reader = pool.submit(self.read, "/Patient/a", self.nancy)
+                arrived()
+                interrupted = pool.submit(bundle, self.admin, items, "batch", **{"X-Interrupt-Wait": "true"})
+                _, data, _ = self.status(503, interrupted.result(timeout=6))
+                self.assertEqual(json.loads(data)["resourceType"], "OperationOutcome")
+                batches = self.assert_overflow([pool.submit(bundle, self.admin, items, "batch") for _ in range(9)])
+            self.assertEqual(reader.result()["id"], "a")
+            for batch in batches:
+                _, data, _ = self.status(200, batch.result())
+                self.assertEqual(statuses(json.loads(data)["entry"]), ["200", "200"])
+
     def test_read_capacity_recovers_after_failure_and_disconnect(self):
         with fault("teams"):
             self.status(503, fhir(self.nancy, "/Patient/a"))

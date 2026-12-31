@@ -30,7 +30,6 @@ class FhirConfiguration {
         var server = beans.getBean(RestfulServer.class);
         var storage = beans.getBean(Storage.class);
         var pages = beans.getBean(AuthorizedPages.class);
-        var checks = beans.getBean(WriteChecks.class);
         importDemoResources(storage);
 
         server.setPagingProvider(pages.paging);
@@ -39,7 +38,7 @@ class FhirConfiguration {
         server.getFhirContext().getParserOptions().setStripVersionsFromReferences(false);
         var interceptors = server.getInterceptorService();
         if (!interceptors.registerInterceptor(pages)
-                || !interceptors.registerInterceptor(new FhirAuthorization(storage, checks))) {
+                || !interceptors.registerInterceptor(new FhirAuthorization(storage))) {
             throw new IllegalStateException("FHIR authorization registration failed");
         }
         ready = true;

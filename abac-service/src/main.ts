@@ -81,14 +81,25 @@ class Authorization {
       () => new Lookups(subject, body.pendingTypes));
     const id = randomUUID();
     try {
-      const instances = server === 'orthanc' && action !== 'dicom.query'
-        ? await lookups.dicomInstances(resource, action) : [];
-      if (server === 'orthanc' && action !== 'dicom.query' && !instances.length) {
+      const needsInstances = server === 'orthanc' && action !== 'dicom.query';
+      const instances = needsInstances ? await lookups.dicomInstances(resource, action) : [];
+      if (needsInstances && !instances.length) {
         return { requestId, decision: 'DENY' };
       }
-      attributes.set(id, name => lookups.attribute(name, resource, instances));
+      // SAPL can return DENY while a callback is pending or after it failed.
+      // Only a completed lookup, including a valid negative result, counts as answered.
+      let unanswered = 0;
+      attributes.set(id, async name => {
+        unanswered++;
+        const value = await lookups.attribute(name, resource, instances);
+        unanswered--;
+        return value;
+      });
       const environment = { ...body.context, lookup: 'http://abac:3000/attributes/' + id + '/' };
       const decision = await decide({ subject, action, resource, environment });
+      if (unanswered) {
+        throw new Error('Incomplete attribute lookup');
+      }
       return { requestId, decision };
     } catch {
       console.warn(JSON.stringify({ requestId, action, result: 'ERROR', reason: 'evaluation failed' }));

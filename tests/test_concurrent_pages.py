@@ -9,7 +9,7 @@ from support import ClinicalTest, hold_decisions
 
 
 class ConcurrentPages(ClinicalTest):
-    def replay(self, first, owner, other):
+    def replay(self, first, owner, other, *, more=False):
         link = next_page(first)
         self.assertIsNotNone(link)
         with ThreadPoolExecutor(2) as pool:
@@ -24,7 +24,10 @@ class ConcurrentPages(ClinicalTest):
         for page in pages:
             self.assertEqual(page["type"], first["type"])
             self.assertNotIn("total", page)
-            self.assertIsNone(next_page(page))
+            if more:
+                self.assertIsNotNone(next_page(page))
+            else:
+                self.assertIsNone(next_page(page))
         return pages
 
     def assert_search(self, page, expected):
@@ -75,3 +78,21 @@ class ConcurrentPages(ClinicalTest):
         self.assertEqual([row["resource"]["meta"]["versionId"] for row in first["entry"]], ["3"])
         for page in self.replay(first, self.nancy, self.bob):
             self.assertEqual([row["resource"] for row in page["entry"]], [original])
+
+    def test_replayed_history_pages_have_independent_next_links(self):
+        history = self.read("/_history?_count=3", self.admin)
+        expected = [entry["resource"] for entry in history["entry"]]
+        self.assertEqual(len(expected), 3)
+        first = self.read("/_history?_count=1", self.admin)
+        self.assertEqual(first["type"], "history")
+        self.assertEqual([row["resource"] for row in first["entry"]], expected[:1])
+        links = set()
+        for page in self.replay(first, self.admin, self.nancy, more=True):
+            self.assertEqual([row["resource"] for row in page["entry"]], [expected[1]])
+            link = next_page(page)
+            self.assertNotIn(link, links)
+            links.add(link)
+            third = self.read(link, self.admin)
+            self.assertEqual(third["type"], "history")
+            self.assertNotIn("total", third)
+            self.assertEqual([row["resource"] for row in third["entry"]], [expected[2]])

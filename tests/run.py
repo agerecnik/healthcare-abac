@@ -4,10 +4,13 @@ import uuid
 import sys
 import time
 import unittest
+from io import BytesIO
 from pathlib import Path
 
+from pydicom import dcmread
+
 from client import dicomweb, fhir, request, token
-from fixtures import resources, studies
+from fixtures import dicom, resources, studies
 
 
 def wait_ready():
@@ -30,18 +33,25 @@ def wait_ready():
 
 def check_fresh_data():
     identities = json.loads(Path("/client-data/test.json").read_text())["identities"]
+    expected = sorted((row["resourceType"], row["id"], "1") for row in resources(identities))
     status, history, _ = fhir(token("admin"), "/_history?_count=100")
-    if status != 200 or len(json.loads(history).get("entry", [])) != len(resources(identities)):
+    if status != 200:
+        raise RuntimeError("Could not verify the synthetic FHIR history")
+    rows = [entry["resource"] for entry in json.loads(history).get("entry", [])]
+    versions = sorted((row["resourceType"], row["id"], row["meta"]["versionId"]) for row in rows)
+    if versions != expected:
         raise RuntimeError("Unexpected FHIR history before the first test")
-    count = 0
+
+    expected_uids = sorted(dcmread(BytesIO(dicom(*args))).SOPInstanceUID for args in studies.values())
+    instance_uids = []
     for user in ("alice", "bob"):
         status, data, _ = dicomweb(token(user), "/instances")
         if status != 200:
             raise RuntimeError("Could not verify the synthetic archive")
-        count += len(json.loads(data))
-    if count != len(studies):
+        instance_uids.extend(row["00080018"]["Value"][0] for row in json.loads(data))
+    if sorted(instance_uids) != expected_uids:
         raise RuntimeError("Unexpected DICOM instances before the first test")
-    print(f"Fresh fixtures: {len(resources(identities))} FHIR versions and {count} instances.")
+    print(f"Fresh fixtures: {len(versions)} FHIR versions and {len(instance_uids)} instances.")
 
 
 if __name__ == "__main__":

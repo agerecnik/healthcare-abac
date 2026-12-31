@@ -71,6 +71,30 @@ class DirectFhir(ClinicalTest):
                 self.status(403, fhir(token("writer"), path, "PATCH", patch))
                 self.assertEqual(before, self.read(path))
 
+    def test_patch_representation_requires_read_of_new_version(self):
+        path = "/Patient/a"
+        before = self.read(path)
+        self.addCleanup(self.update, path, before)
+        version = before["meta"]["versionId"]
+        patch = [{"op": "replace", "path": "/telecom/0/value", "value": "555-0177"}]
+        # A metadata denial signals that the policy is active before the write.
+        rule = f'''policy "Nurses can read only the original Patient version"
+                   deny resource.resourceType == "Patient";
+                   "nurse" in subject.roles;
+                   action == "fhir.meta" || (action == "fhir.read" && resource.versionId != "{version}");'''
+        with temporary_policy("direct", rule):
+            self.wait_status(403, self.nancy, path + "/$meta")
+            self.assertEqual(self.read(path, self.nancy), before)
+            _, body, headers = self.update(path, patch, self.nancy, "PATCH", Prefer="return=representation",
+                                           **{"If-Match": etag(before)})
+            self.assertEqual(body, b"")
+            stored = self.read(path)
+            self.assertEqual(stored["telecom"][0]["value"], patch[0]["value"])
+            self.assertEqual(int(stored["meta"]["versionId"]), int(version) + 1)
+            self.assertEqual(headers["ETag"], etag(stored))
+            self.status(403, fhir(self.nancy, path))
+        self.wait_status(200, self.nancy, path)
+
     def test_reject_create_on_update_and_deleted_targets(self):
         path = "/Patient/not-created"
         body = {"resourceType": "Patient", "id": "not-created", "active": True}

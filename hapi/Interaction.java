@@ -62,8 +62,14 @@ final class Interaction {
     void verifyRead(Storage storage, IBaseResource resource) {
         if (page != null) {
             AuthorizedPages.verify(page, resource);
-        } else if (resource == null || (metadata ? !"Parameters".equals(resource.fhirType())
-                : !storage.encode(resource).equals(authorizedResource))) {
+            return;
+        }
+        if (resource == null) {
+            throw new Refused(403);
+        }
+        boolean matches = metadata ? "Parameters".equals(resource.fhirType())
+                : storage.encode(resource).equals(authorizedResource);
+        if (!matches) {
             throw new Refused(403);
         }
     }

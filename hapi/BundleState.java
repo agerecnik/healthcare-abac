@@ -65,13 +65,14 @@ final class BundleState {
 
     Interaction write(IBaseResource resource, HTTPVerb method) {
         for (var entry : transactionEntries) {
-            var op = entry.getRequest();
-            if (op.getMethod() != method && !(method == PUT && op.getMethod() == PATCH)) {
+            var request = entry.getRequest();
+            if (request.getMethod() != method && !(method == PUT && request.getMethod() == PATCH)) {
                 continue;
             }
             // A POST has no assigned ID yet. PATCH hooks receive the target instead of the Binary.
-            if (method == POST ? entry.getResource() == resource
-                    : op.getUrl().equals(resource.fhirType() + "/" + resource.getIdElement().getIdPart())) {
+            boolean matches = method == POST ? entry.getResource() == resource
+                    : request.getUrl().equals(resource.fhirType() + "/" + resource.getIdElement().getIdPart());
+            if (matches) {
                 return interaction(entry);
             }
         }

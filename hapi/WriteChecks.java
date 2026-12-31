@@ -4,7 +4,6 @@ import ca.uhn.fhir.interceptor.model.PrePatchDetails;
 import ca.uhn.fhir.rest.api.PatchTypeEnum;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.hl7.fhir.instance.model.api.IBaseResource;
-import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -12,8 +11,7 @@ import java.io.IOException;
 
 import static healthcare.Authorization.*;
 
-@Component
-public class WriteChecks {
+final class WriteChecks {
     private final Storage storage;
 
     static class AuthorizedChange {
@@ -87,9 +85,8 @@ public class WriteChecks {
                 context.set("changedPaths", Changes.between(current, proposed));
             }
         }
-        if (!interaction.auth.allowed(action, resource, context)) {
-            throw new Refused(403);
-        }
+        interaction.auth.require(action, resource, context, null);
+        // Check the original condition after authorization so a conflict cannot reveal a hidden version.
         if (interaction.clientIfMatch != null && !matched) {
             throw new Refused(412);
         }
@@ -98,6 +95,7 @@ public class WriteChecks {
         requireVerificationBeforeCommit(change, interaction);
     }
 
+    // Both the change and the stored version must be verified before Spring can commit.
     private static void requireVerificationBeforeCommit(AuthorizedChange change, Interaction interaction) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override

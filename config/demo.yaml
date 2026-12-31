@@ -1,3 +1,12 @@
 services:
+  setup:
+    build:
+      target: demo
+  orthanc:
+    volumes:
+      - archive:/data
   keycloak:
     ports: ["127.0.0.1:8180:8080"]
+
+volumes:
+  archive:

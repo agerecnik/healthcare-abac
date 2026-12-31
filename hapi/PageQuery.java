@@ -70,9 +70,7 @@ record PageQuery(String type, String id, boolean history, int count, SearchParam
             resource.put("resourceId", id);
         }
         String scope = UUID.randomUUID().toString();
-        if (!auth.allowed(history ? "history" : "search", resource, json.createObjectNode(), scope)) {
-            throw new Refused(403);
-        }
+        auth.require(history ? "history" : "search", resource, json.createObjectNode(), scope);
         return scope;
     }
 

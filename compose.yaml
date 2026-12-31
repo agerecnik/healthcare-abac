@@ -4,6 +4,8 @@ include:
 services:
   demo:
     profiles: [client]
-    build: ./tests
+    build:
+      context: ./tests
+      target: demo
     volumes:
       - client-data:/client-data:ro

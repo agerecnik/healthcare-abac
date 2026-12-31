@@ -24,7 +24,7 @@ services:
       test: ["CMD", "/private/busybox", "sh", "/health.sh", "hapi", "java", "-cp", "/app/extra-classes", "healthcare.Health"]
     environment:
       ABAC_URL: http://faults:3000
-      HAPI_FHIR_CUSTOMINTERCEPTORCLASSES: healthcare.FhirProviders,healthcare.BatchRetry
+      HAPI_FHIR_CUSTOMINTERCEPTORCLASSES: healthcare.FhirProviders,healthcare.BatchRetry,healthcare.LockChecks
   orthanc:
     restart: always
     volumes:

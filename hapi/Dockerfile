@@ -8,7 +8,7 @@ RUN javac -proc:none -cp 'WEB-INF/lib/*' -d /classes *.java
 
 FROM build AS test-build
 COPY test/*.java test/
-RUN javac -proc:none -cp 'WEB-INF/lib/*' -d /classes test/*.java
+RUN javac -proc:none -cp '/classes:WEB-INF/lib/*' -d /classes test/*.java
 
 FROM hapi AS test
 COPY --from=test-build /classes /app/extra-classes
