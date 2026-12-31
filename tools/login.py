@@ -1,4 +1,4 @@
-"""Use the clinical client's authorization code flow with S256 PKCE."""
+"""Get a clinical access token from the host using authorization code flow with S256 PKCE."""
 import base64
 import hashlib
 import json
@@ -7,11 +7,31 @@ import secrets
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
 
-oidc = "/realms/healthcare/protocol/openid-connect/"
-redirect = f"http://127.0.0.1:{os.environ['LOGIN_PORT']}/"
+file_ports = {}
+env_file = Path(__file__).resolve().parents[1] / ".env"
+if env_file.is_file():
+    for line in env_file.read_text(encoding="utf-8-sig").splitlines():
+        name, separator, value = line.partition("=")
+        name = name.strip().removeprefix("export ").strip()
+        if separator and name in ("KEYCLOAK_PORT", "LOGIN_PORT"):
+            file_ports[name] = value.partition("#")[0].strip().strip("'\"")
+
+
+def port(name, default):
+    value = os.getenv(name, file_ports.get(name)) or default
+    if not value.isdecimal() or not 1 <= int(value) <= 65535:
+        sys.exit(f"{name} must be a port number between 1 and 65535")
+    return int(value)
+
+
+keycloak_port = port("KEYCLOAK_PORT", "8180")
+login_port = port("LOGIN_PORT", "8765")
+oidc = f"http://localhost:{keycloak_port}/realms/healthcare/protocol/openid-connect/"
+redirect = f"http://127.0.0.1:{login_port}/"
 verifier = secrets.token_urlsafe(48)
 state = secrets.token_urlsafe(32)
 query = urlencode({
@@ -40,9 +60,9 @@ class Callback(BaseHTTPRequestHandler):
         self.wfile.write(b"Return to the terminal. You can close this tab.")
 
 
-with HTTPServer(("0.0.0.0", 8765), Callback) as server:
+with HTTPServer(("127.0.0.1", login_port), Callback) as server:
     server.code = None
-    print(f"Open http://localhost:{os.environ['KEYCLOAK_PORT']}{oidc}auth?{query}", file=sys.stderr)
+    print(f"Open {oidc}auth?{query}", file=sys.stderr, flush=True)
     deadline = time.monotonic() + 180
     while not server.code and time.monotonic() < deadline:
         server.timeout = max(0, deadline - time.monotonic())
@@ -53,5 +73,5 @@ with HTTPServer(("0.0.0.0", 8765), Callback) as server:
         "grant_type": "authorization_code", "client_id": "clinical", "code": server.code,
         "redirect_uri": redirect, "code_verifier": verifier
     })
-    with urlopen("http://keycloak:8080" + oidc + "token", form.encode(), timeout=10) as response:
+    with urlopen(oidc + "token", form.encode(), timeout=10) as response:
         print(json.load(response)["access_token"])

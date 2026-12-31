@@ -49,7 +49,6 @@ services:
       - archive:/data
 
   demo:
-    # Keep the dependency visible to "up --wait" while running the client only on demand.
     scale: 0
     build: ./demo
     depends_on:

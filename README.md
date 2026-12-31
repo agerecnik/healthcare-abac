@@ -4,7 +4,7 @@ This local development project enforces attribute-based access control for HAPI 
 
 | Mode | Initial content | Persistence | Host access |
 | --- | --- | --- | --- |
-| Normal (default) | Empty clinical stores, no application users | Keycloak, credentials, FHIR and DICOM | Keycloak and a temporary login callback |
+| Normal (default) | Empty clinical stores, no application users | Keycloak, credentials, FHIR and DICOM | Keycloak and an optional loopback callback during login |
 | Demo | Eight users, 18 FHIR resources, five DICOM instances | Same kinds of storage, separate volumes | Keycloak and a Compose demo client |
 | Test | Isolated users, 22 FHIR resources, five instances, extra policies and fault controls | Fresh clinical stores per suite | No published ports |
 
@@ -25,6 +25,8 @@ A direct denial returns 403. A denied search candidate is omitted. Failed or unf
 ## Prerequisites
 
 Use Docker with Linux containers and Compose v2 with BuildKit. Verification used Docker Desktop and Compose v2.31.0-desktop.2. Run commands from the repository root in PowerShell or Bash. Give the first build and Java startup several minutes. On an 8 GB laptop, use one mode at a time and put `COMPOSE_PARALLEL_LIMIT=1` in a local `.env` file to build one service at a time.
+
+The optional [login utility](tools/login.py) runs on the host with Python 3.9 or later and uses only the standard library. All three Compose deployments work without Python on the host or the `tools/` directory.
 
 ## Start normal mode
 
@@ -58,21 +60,23 @@ Explicitly assign `admin` to your first application administrator. New users rec
 
 ## Obtain an access token
 
-Run one of the following commands. Open the printed URL in a browser and sign in as the **healthcare** user. The terminal stores the access token in `$TOKEN`. Use a private browser window to switch users.
+Applications and OAuth-compatible clients can authenticate directly with Keycloak. The public `clinical` client uses the OAuth 2.0 authorization code flow with S256 PKCE and requires a registered redirect URI.
+
+To obtain a JWT access token for the normal mode examples, run [tools/login.py](tools/login.py) in your shell. Open the printed URL in a browser and sign in as the **healthcare** user within three minutes. Use a private browser window to switch users.
 
 **PowerShell**
 
 ```powershell
-$TOKEN = docker compose run --rm -T --service-ports login
+$TOKEN = python tools/login.py
 ```
 
 **Bash**
 
 ```bash
-TOKEN=$(docker compose run --rm -T --service-ports login)
+TOKEN=$(python3 tools/login.py)
 ```
 
-The [login helper](login.py) uses the public `clinical` client, authorization code flow and S256 PKCE. It listens temporarily on `127.0.0.1:8765`, checks the returned state and exchanges the code at Keycloak. Complete login within three minutes. Tokens last 15 minutes. Keep tokens out of logs and source control.
+The utility uses the same flow. It listens temporarily on loopback, checks the returned state and exchanges the code at Keycloak. The URL and messages go to stderr. Only the token goes to stdout, so the shell captures it in `$TOKEN`. Tokens last 15 minutes. Keep tokens out of logs and source control.
 
 ## Make the first FHIR request
 
@@ -126,7 +130,7 @@ Alice belongs to Patient A's CareTeam. The client expects **200** for Patient A 
 
 The demo adds synthetic accounts and a separate automation client. Its HAPI build loads fixed IDs before accepting traffic. A one-time job uploads the DICOM instances through authorized STOW requests as Bob and Alice. Startup preserves edits. The demo builds without the root `tests/` directory.
 
-For a generated human login, run the first command below and open the [account console](http://localhost:8180/realms/healthcare/account/). The second command makes a custom request as Bob. Supply a username, `fhir` or `dicom`, and a path relative to the API root.
+The first command below prints the demo user's credentials for the [account console](http://localhost:8180/realms/healthcare/account/). The second command makes a custom request as Bob. Supply a username, `fhir` or `dicom`, and a path relative to the API root.
 
 ```sh
 docker compose -p healthcare-abac-demo -f compose.demo.yaml run --rm demo demo.py login
@@ -199,7 +203,16 @@ Use the command for your mode. Ordinary `down` preserves named volumes. Start ag
 
 **Keep an earlier demo.** The previous default was a demo. Stop it using its old checkout and project name, without `-v`. The new default uses project `healthcare-abac-normal` and separate volume names. To reopen the old demo, find its original project name from `docker volume ls` (the prefix before `_client-data`). Substitute it for `healthcare-abac-demo` in **both** demo commands and when stopping. The demo retains the previous volume keys and initialization markers. Use the same Keycloak port for that project. No data migration or reset is required.
 
-**Ports.** Only Keycloak is published continuously, at `127.0.0.1:8180`. ABAC, SAPL, the attribute readers and clinical APIs have no host bindings. Normal and demo conflict on the default port. Set `KEYCLOAK_PORT=18180` in a local `.env` file for a different port, then use that port in browser URLs. The Keycloak hostname and ABAC issuer follow it. `LOGIN_PORT=8766` changes the temporary normal login callback. Choose ports before first start. [Keycloak skips an existing realm on startup](https://www.keycloak.org/server/importExport). If changing a registered redirect later, update **healthcare → Clients → clinical → Valid redirect URIs** to the exact new URL (`http://127.0.0.1:8766/` in normal mode or the demo account console URL for its Keycloak port). Tests always use the original internal issuer and publish nothing.
+**Ports.** Normal and demo publish only Keycloak, at `127.0.0.1:8180` by default. Use different ports to run both at once. Tests always use the original internal issuer and publish nothing.
+
+Choose ports before first start. Compose and the login utility read the repository's `.env` file. Environment variables take precedence. Use the same values for startup and login.
+
+| Variable | Default URL | Example override |
+| --- | --- | --- |
+| `KEYCLOAK_PORT` | `http://localhost:8180` | `KEYCLOAK_PORT=18180` changes the Keycloak hostname and ABAC issuer. Use the new port in browser URLs too. |
+| `LOGIN_PORT` | `http://127.0.0.1:8765/` | `LOGIN_PORT=8766` changes the normal mode callback and the redirect URI that setup registers. |
+
+[Keycloak skips an existing realm on startup](https://www.keycloak.org/server/importExport). If changing a registered redirect later, update **healthcare → Clients → clinical → Valid redirect URIs** to the exact new URL (`http://127.0.0.1:8766/` in normal mode or the demo account console URL for its Keycloak port).
 
 **Startup issues.** Check free memory, port conflicts and the affected project's logs. The setup job exits after initialization. Missing or inconsistent credentials stop startup. Restore a matching set of volumes if storage is incomplete. A failed demo upload leaves the archive marker unset. After fixing the cause, start the demo again. Existing identical instances are safe to resubmit.
 
@@ -212,7 +225,7 @@ Use the command for your mode. Ordinary `down` preserves named volumes. Start ag
 | [setup/](setup/) | Realm, OAuth clients, reader accounts, roles, secrets and storage permissions |
 | [demo/](demo/) | Synthetic identities and data, fixed-ID importer, STOW job and demo client |
 | [tests/](tests/) | Test setup, integration runner, test policies, faults and deployment checks |
-| [login.py](login.py) | Interactive PKCE client for normal mode |
+| [tools/](tools/) | Optional host utilities, including [tools/login.py](tools/login.py) for normal mode |
 | [compose.base.yaml](compose.base.yaml) | Shared service definitions for [normal](compose.yaml), [demo](compose.demo.yaml) and [test](compose.test.yaml) |
 
 ## Limits

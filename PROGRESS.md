@@ -1,5 +1,15 @@
 # MVP progress
 
+## Host login utility
+
+The login utility moved from Docker Compose to [tools/login.py](tools/login.py). It runs on the host with Python 3.9 or later and uses only the standard library. Applications and OAuth-compatible clients can sign in directly with Keycloak using the registered redirect URI and S256 PKCE.
+
+To obtain a JWT access token for normal mode with this optional utility, run `$TOKEN = python tools/login.py` in PowerShell or `TOKEN=$(python3 tools/login.py)` in Bash. The login URL goes to stderr and only the token goes to stdout.
+
+The utility connects to `localhost:8180` and listens on `127.0.0.1:8765` for up to three minutes. Set `KEYCLOAK_PORT` and `LOGIN_PORT` in the repository's `.env` file or override them in the environment. Normal setup still uses `LOGIN_PORT` to register the callback on first start. All three deployments work without [tools/](tools/). The [clinical request examples](README.md#make-the-first-fhir-request) still use the private curl service.
+
+**Verification.** All three Compose configurations passed validation and [deployment checks](tests/check_modes.py). With all profiles enabled, removing the login service was the only change to the resolved configurations. Two isolated normal deployments without `tools/` accepted clinical tokens obtained on the host using the default ports and ports 18180 and 18765. A synthetic Patient create returned 201, a read returned 200 and a read without a token returned 401. Invalid callback state returned 400. Environment overrides, PowerShell token capture and the three-minute timeout also passed.
+
 ## Separate deployment modes
 
 The [README](README.md) contains the current commands. This milestone supersedes the demo-by-default startup instructions in section 8 of the original [MVP specification](HEALTHCARE_ABAC_MVP.md) and the historical results below.
@@ -8,7 +18,7 @@ The [README](README.md) contains the current commands. This milestone supersedes
 
 - Each mode has one Compose entry point. All three extend the common services in [compose.base.yaml](compose.base.yaml). The old override files are gone. Normal and test volumes have mode-specific names under the Compose project. Demo retains the old project-scoped volume keys. An earlier demo can reopen its volumes with its original project name.
 - [Setup](setup/initialize.py) prepares storage, the healthcare realm, roles, PKCE client, server keys and confidential reader accounts. Normal mode generates one temporary Keycloak administrator password for the master realm. It creates no application users. Setup checks its completion marker and matching credentials before reuse. Keycloak imports once. The ABAC service takes its issuer port from the same setting as Keycloak. Automation clients and test claims are enabled only by the modes that use them.
-- [Login](login.py) uses a loopback callback, state and S256 PKCE. The private curl client reaches HAPI and Orthanc on a separate internal network. Their clinical listeners also serve private attribute routes. Keeping those ports unpublished avoids a gateway or host access to those routes. The only continuous host binding in normal and demo modes is Keycloak on loopback.
+- The private curl client reaches HAPI and Orthanc on a separate internal network. Their clinical listeners also serve private attribute routes. Keeping those ports unpublished avoids a gateway or host access to those routes. The only continuous host binding in normal and demo modes is Keycloak on loopback.
 - [Demo setup](demo/setup.py) generates the synthetic accounts and fixed-ID FHIR input. Public POST assigns IDs and PUT requires an existing record. The [import listener](demo/ImportResources.java) therefore runs only in demo and test builds, before request admission, using the existing HAPI storage calls. Normal HAPI has no fixture reader or marker requirement.
 - Orthanc no longer imports files or accepts unchecked instances during startup. The [archive loader](demo/seed.py) submits authorized STOW requests as the two clinicians and checks each report. Demo startup waits for this job and keeps the original archive marker. The test runner uploads after the temporary stores are ready and verifies the expected instance set. No policy, clinical admission, timeout, lookup cache or automatic retry was added or relaxed.
 

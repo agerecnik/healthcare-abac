@@ -40,22 +40,11 @@ services:
     image: curlimages/curl:8.13.0
     networks: [clinical]
 
-  login:
-    profiles: [client]
-    image: python:3.13.11-alpine
-    command: python3 /login.py
-    environment:
-      KEYCLOAK_PORT: ${KEYCLOAK_PORT:-8180}
-      LOGIN_PORT: ${LOGIN_PORT:-8765}
-    ports: ["127.0.0.1:${LOGIN_PORT:-8765}:8765"]
-    volumes:
-      - ./login.py:/login.py:ro
-
 networks:
   clinical: {internal: true}
   policy: {internal: true}
 
-# Keep old demo volumes separate even when reusing the original project name.
+# Keep normal deployment data separate from demo and test data.
 volumes:
   realm: {name: "${COMPOSE_PROJECT_NAME}_normal-realm"}
   hapi-config: {name: "${COMPOSE_PROJECT_NAME}_normal-hapi-config"}
