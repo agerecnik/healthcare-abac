@@ -3,10 +3,17 @@ FROM maven:3.9.12-eclipse-temurin-21 AS build
 WORKDIR /build
 COPY --from=hapi /app/main.war .
 RUN jar xf main.war WEB-INF/lib
-COPY *.java .
-RUN javac -proc:none -cp 'WEB-INF/lib/*' -d /classes *.java
+COPY src/*.java src/
+RUN javac -proc:none -cp 'WEB-INF/lib/*' -d /classes src/*.java
 
-FROM build AS test-build
+FROM build AS demo-build
+COPY --from=fixtures ImportResources.java .
+RUN javac -proc:none -cp '/classes:WEB-INF/lib/*' -d /classes ImportResources.java
+
+FROM hapi AS demo
+COPY --from=demo-build /classes /app/extra-classes
+
+FROM demo-build AS test-build
 COPY test/*.java test/
 RUN javac -proc:none -cp '/classes:WEB-INF/lib/*' -d /classes test/*.java
 

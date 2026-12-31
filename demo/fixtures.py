@@ -58,7 +58,7 @@ def role(user, hospital, code):
             "code": [{"coding": [{"system": "urn:healthcare:role", "code": code}]}]}
 
 
-def resources(identities):
+def resources(identities, extra_practitioners=(), extra_team_a=()):
     rows = []
     for patient in ("a", "b"):
         hospital = "hospital-" + patient
@@ -70,13 +70,13 @@ def resources(identities):
                      "managingOrganization": reference("Organization/" + hospital),
                      "telecom": [{"system": "phone", "value": "555-0100"}]})
         rows.append({**observation(patient), "id": patient})
-    for user in ("alice", "bob", "nancy", "dual", "human", "conflict", "clinical-admin"):
+    for user in ("alice", "bob", "nancy", "dual", "human", *extra_practitioners):
         if user not in identities:
             continue
         rows.append({"resourceType": "Practitioner", "id": user, "identifier": [
             {"system": "urn:healthcare:keycloak:healthcare", "value": identities[user]}]})
         rows.append(role(user, "b" if user == "nancy" else "a", "nurse" if user == "nancy" else "clinician"))
-    for patient, users in [("a", ["alice", "nancy", "dual", "human", "clinical-admin"]), ("b", ["bob"])]:
+    for patient, users in [("a", ["alice", "nancy", "dual", "human", *extra_team_a]), ("b", ["bob"])]:
         rows.append({"resourceType": "CareTeam", "id": patient, "status": "active",
                      "subject": reference("Patient/" + patient),
                      "participant": [{"member": reference("Practitioner/" + user)} for user in users

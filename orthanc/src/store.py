@@ -61,7 +61,6 @@ class Upload:
 
 lock = threading.Lock()
 upload = None
-initializing = True
 
 
 @contextmanager
@@ -97,8 +96,6 @@ def consistent(current, incoming, data):
 def received(data, origin):
     keep = (orthanc.ReceivedInstanceAction.KEEP_AS_IS, None)
     discard = (orthanc.ReceivedInstanceAction.DISCARD, None)
-    if initializing:
-        return keep
     current = upload
     if not current or current.worker != threading.get_ident():
         return discard

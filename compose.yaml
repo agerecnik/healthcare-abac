@@ -1,11 +1,66 @@
-include:
-  - path: [compose.base.yaml, config/demo.yaml]
+name: healthcare-abac-normal
 
 services:
-  demo:
-    profiles: [client]
-    build:
-      context: ./tests
-      target: demo
+  setup:
+    extends: {file: compose.base.yaml, service: setup}
+    environment:
+      LOGIN_PORT: ${LOGIN_PORT:-8765}
+
+  keycloak:
+    extends: {file: compose.base.yaml, service: keycloak}
+    ports: ["127.0.0.1:${KEYCLOAK_PORT:-8180}:8080"]
+    entrypoint:
+      - bash
+      - -ec
+      - |
+        export KC_BOOTSTRAP_ADMIN_USERNAME=bootstrap
+        read -r KC_BOOTSTRAP_ADMIN_PASSWORD < /opt/keycloak/data/h2/bootstrap-password
+        export KC_BOOTSTRAP_ADMIN_PASSWORD
+        exec /opt/keycloak/bin/kc.sh "$$@"
+      - keycloak
+
+  sapl:
+    extends: {file: compose.base.yaml, service: sapl}
+
+  abac:
+    extends: {file: compose.base.yaml, service: abac}
+
+  hapi:
+    extends: {file: compose.base.yaml, service: hapi}
+    networks: [default, clinical]
+
+  orthanc:
+    extends: {file: compose.base.yaml, service: orthanc}
+    networks: [default, clinical]
     volumes:
-      - client-data:/client-data:ro
+      - archive:/data
+
+  curl:
+    profiles: [client]
+    image: curlimages/curl:8.13.0
+    networks: [clinical]
+
+  login:
+    profiles: [client]
+    image: python:3.13.11-alpine
+    command: python3 /login.py
+    environment:
+      KEYCLOAK_PORT: ${KEYCLOAK_PORT:-8180}
+      LOGIN_PORT: ${LOGIN_PORT:-8765}
+    ports: ["127.0.0.1:${LOGIN_PORT:-8765}:8765"]
+    volumes:
+      - ./login.py:/login.py:ro
+
+networks:
+  clinical: {internal: true}
+  policy: {internal: true}
+
+# Keep old demo volumes separate even when reusing the original project name.
+volumes:
+  realm: {name: "${COMPOSE_PROJECT_NAME}_normal-realm"}
+  hapi-config: {name: "${COMPOSE_PROJECT_NAME}_normal-hapi-config"}
+  orthanc-config: {name: "${COMPOSE_PROJECT_NAME}_normal-orthanc-config"}
+  abac-config: {name: "${COMPOSE_PROJECT_NAME}_normal-abac-config"}
+  fhir-data: {name: "${COMPOSE_PROJECT_NAME}_normal-fhir-data"}
+  identity: {name: "${COMPOSE_PROJECT_NAME}_normal-identity"}
+  archive: {name: "${COMPOSE_PROJECT_NAME}_normal-archive"}

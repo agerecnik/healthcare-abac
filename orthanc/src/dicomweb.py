@@ -6,7 +6,6 @@ import secrets
 import uuid
 import threading
 import time
-from pathlib import Path
 from urllib.parse import urlencode
 
 import orthanc
@@ -27,15 +26,9 @@ query = re.compile(rf"/(?:studies|series|instances|studies/({UID})/(?:series|ins
 stow = re.compile(rf"/studies(?:/({UID}))?")
 
 
-def initialize(change, level, resource):
+def mark_ready(change, level, resource):
     global ready
     if change == orthanc.ChangeType.ORTHANC_STARTED:
-        marker = Path("/data/initialized")
-        if not marker.exists():
-            for image in Path("/private").glob("*.dcm"):
-                orthanc.RestApiPost("/instances", image.read_bytes())
-            marker.touch()
-        store.initializing = False
         ready = True
 
 
@@ -199,7 +192,7 @@ def handle(output, uri, **request):
         output.SendHttpStatusCode(503)
 
 
-orthanc.RegisterOnChangeCallback(initialize)
+orthanc.RegisterOnChangeCallback(mark_ready)
 orthanc.RegisterReceivedInstanceCallback(store.received)
 orthanc.RegisterIncomingHttpRequestFilter(incoming)
 orthanc.RegisterRestCallback("/health", handle)

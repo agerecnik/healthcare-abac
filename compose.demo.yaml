@@ -1,0 +1,71 @@
+name: healthcare-abac-demo
+
+services:
+  setup:
+    extends: {file: compose.base.yaml, service: setup}
+    build:
+      context: ./demo
+      target: setup
+      additional_contexts:
+        initialization: ./setup
+    environment:
+      KEYCLOAK_PORT: ${KEYCLOAK_PORT:-8180}
+    volumes:
+      - client-data:/client-data
+
+  keycloak:
+    extends: {file: compose.base.yaml, service: keycloak}
+    ports: ["127.0.0.1:${KEYCLOAK_PORT:-8180}:8080"]
+
+  sapl:
+    extends: {file: compose.base.yaml, service: sapl}
+
+  abac:
+    extends: {file: compose.base.yaml, service: abac}
+    environment:
+      CLINICAL_CLIENTS: clinical,automation
+
+  hapi:
+    extends: {file: compose.base.yaml, service: hapi}
+    build:
+      target: demo
+      additional_contexts:
+        fixtures: ./demo
+
+  orthanc:
+    extends: {file: compose.base.yaml, service: orthanc}
+    volumes:
+      - archive:/data
+
+  seed:
+    build: ./demo
+    command: seed.py
+    depends_on:
+      abac: {condition: service_healthy}
+      hapi: {condition: service_healthy}
+      orthanc: {condition: service_healthy}
+    volumes:
+      - client-data:/client-data:ro
+      - archive:/data
+
+  demo:
+    # Keep the dependency visible to "up --wait" while running the client only on demand.
+    scale: 0
+    build: ./demo
+    depends_on:
+      seed: {condition: service_completed_successfully}
+    volumes:
+      - client-data:/client-data:ro
+
+networks:
+  policy: {internal: true}
+
+volumes:
+  realm:
+  hapi-config:
+  orthanc-config:
+  abac-config:
+  fhir-data:
+  identity:
+  archive:
+  client-data:

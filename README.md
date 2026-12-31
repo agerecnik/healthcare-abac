@@ -1,50 +1,14 @@
 # Healthcare ABAC MVP
 
-Use Docker with Linux containers and Compose v2 (tested with v2.31.0-desktop.2). Run the commands from the repository root in PowerShell or Bash. All data is synthetic. Allow several minutes for the first build and HAPI startup.
+This local development project enforces attribute-based access control for HAPI FHIR R4 and Orthanc DICOMweb. A change to a patient's CareTeam in FHIR can change who may retrieve an image on the next request, even with the same access token. Use synthetic data only.
 
-## Run the demo
+| Mode | Initial content | Persistence | Host access |
+| --- | --- | --- | --- |
+| Normal (default) | Empty clinical stores, no application users | Keycloak, credentials, FHIR and DICOM | Keycloak and a temporary login callback |
+| Demo | Eight users, 18 FHIR resources, five DICOM instances | Same kinds of storage, separate volumes | Keycloak and a Compose demo client |
+| Test | Isolated users, 22 FHIR resources, five instances, extra policies and fault controls | Fresh clinical stores per suite | No published ports |
 
-```sh
-docker compose up -d --build --wait
-docker compose run --rm --build demo
-```
-
-Alice belongs to Patient A's CareTeam. The client should report 200 for Patient A and MR study A, and 403 for Patient B and MR study B. It exits nonzero on any mismatch.
-
-## Run all tests
-
-```sh
-docker compose -p healthcare-abac-tests -f compose.test.yaml run --rm --build tests
-```
-
-The test project publishes no ports. It has separate credentials, a writable copy of the policies and temporary clinical stores. Each run verifies the starting resources and instances. Look for the unit test summary and a final `OK`. Run one suite at a time.
-
-## Inspect and stop
-
-```sh
-docker compose ps
-docker compose logs --tail 100
-docker compose down
-docker compose -p healthcare-abac-tests -f compose.test.yaml down -v
-```
-
-Normal shutdown preserves demo data and credentials. The last command removes **only the separate test project's volumes**. If startup fails, check that port 8180 is free and Docker has enough memory. On a small laptop, stop the demo before running tests. After an interrupted test run, repeat the test command.
-
-## Try a request
-
-Only Keycloak is published, on `127.0.0.1:8180`. Use `docker compose run --rm demo demo.py login` to print the generated local human login for the [account console](http://localhost:8180/realms/healthcare/account/). The `clinical` client uses authorization code with S256 PKCE, issuer `http://localhost:8180/realms/healthcare` and the account console URL as its redirect URI.
-
-The demo client obtains a bearer token from the `automation` client and sends a GET inside the private network. Supply a user, service and path relative to `/fhir` or `/dicom-web`.
-
-```sh
-docker compose run --rm demo demo.py bob fhir "/Patient?_count=1"
-docker compose run --rm demo demo.py nancy fhir /Observation/a
-docker compose run --rm demo demo.py alice dicom "/studies?limit=1"
-```
-
-Bob can read Patient A through his affiliation and Patient B through his CareTeam. Only B's images are available to him. Nancy is a nurse on A's team. Other accounts include `admin` and `visitor`.
-
-## How authorization works
+## Architecture
 
 | Component | Responsibility |
 | --- | --- |
@@ -58,11 +22,143 @@ Clients call HAPI or Orthanc directly. After authentication the server sends eac
 
 A direct denial returns 403. A denied search candidate is omitted. Failed or unfinished attribute callbacks invalidate the decision and cause 503, aborting an affected query or write. A completed negative membership check is a valid result. Lookups can be shared within one page or DICOM query. Every new request rechecks access.
 
-## Change a policy
+## Prerequisites
 
-Run `docker compose run --rm demo demo.py nancy fhir /Organization/hospital-a` and expect 403. Copy [tests/organization.sapl](tests/organization.sapl) to `policies/organization.sapl`. The rule grants nurses read access when `resource.currentResource.active == true`. SAPL watches the directory. After reload, repeat the request and expect 200. Remove the copy and confirm 403 before running the tests. No image rebuild is needed.
+Use Docker with Linux containers and Compose v2 with BuildKit. Verification used Docker Desktop and Compose v2.31.0-desktop.2. Run commands from the repository root in PowerShell or Bash. Give the first build and Java startup several minutes. On an 8 GB laptop, use one mode at a time and put `COMPOSE_PARALLEL_LIMIT=1` in a local `.env` file to build one service at a time.
 
-## Configure another FHIR resource
+## Start normal mode
+
+```sh
+docker compose up -d --build --wait
+docker compose ps
+```
+
+Setup generates deployment-specific credentials, configures storage and writes the initial `healthcare` realm. Keycloak imports it on first start. The ABAC health check includes a real SAPL decision. No demo files, test files, client password grant or preloaded clinical records are required.
+
+## Establish Keycloak administration
+
+1. Read the generated password locally with `docker compose exec -T keycloak cat /opt/keycloak/data/h2/bootstrap-password`. Keep it private.
+2. Open the [Keycloak admin console](http://localhost:8180/admin/) and sign in as `bootstrap` in **master**.
+3. In **master → Users → Create new user**, create your permanent Keycloak administrator. Enter a username, first and last name and email. Set a password under **Credentials**. In **Role mapping → Assign role**, filter by realm roles and assign `admin`.
+4. Sign in with the new administrator in a separate browser session, verify access to **healthcare**, then remove the temporary `bootstrap` user from **master**. The initial password file stays in the volume but cannot sign in after that user is removed.
+
+Keycloak's [temporary administrator](https://www.keycloak.org/server/bootstrap-admin-recovery) manages realms, clients and users. A **healthcare** user with the application role `admin` manages FHIR resources. The two accounts have separate permissions.
+
+## Create application users and assign roles
+
+Switch to **healthcare** in the admin console. Under **Users**, create a user with username, first name, last name and email. Set a password in **Credentials**. Leave **Temporary** on for a first-login password change, or turn it off for your own local account. Under **Role mapping → Assign role**, filter by realm roles.
+
+| Healthcare role | Example permissions |
+| --- | --- |
+| `admin` | Create the first Patient and manage supported FHIR resources. This role alone cannot access DICOMweb. |
+| `clinician` | Read Patients by affiliation or CareTeam, update team Patients, read and create team Observations. Imaging also requires a clinician affiliation. |
+| `nurse` | Read team Patients, edit their contact and telecom fields with a matching ETag, read and create team Observations. |
+
+Explicitly assign `admin` to your first application administrator. New users receive none of these roles automatically. Sign in again after changing roles.
+
+## Obtain an access token
+
+Run one of the following commands. Open the printed URL in a browser and sign in as the **healthcare** user. The terminal stores the access token in `$TOKEN`. Use a private browser window to switch users.
+
+**PowerShell**
+
+```powershell
+$TOKEN = docker compose run --rm -T --service-ports login
+```
+
+**Bash**
+
+```bash
+TOKEN=$(docker compose run --rm -T --service-ports login)
+```
+
+The [login helper](login.py) uses the public `clinical` client, authorization code flow and S256 PKCE. It listens temporarily on `127.0.0.1:8765`, checks the returned state and exchanges the code at Keycloak. Complete login within three minutes. Tokens last 15 minutes. Keep tokens out of logs and source control.
+
+## Make the first FHIR request
+
+HAPI and Orthanc serve private readers on the same ports as the clinical APIs. Publishing either port would also expose those routes. The on-demand curl container shares an internal Docker network with just the two clinical servers. It has no service keys or clinical volumes. Use Docker hostnames in these commands, including for links returned by HAPI. A host Postman client cannot connect directly to those private ports.
+
+With the application administrator's token, create a Patient. The following requests work in PowerShell and Bash.
+
+```sh
+echo '{"resourceType":"Patient","active":true,"name":[{"family":"Example"}]}' | docker compose run --rm -T curl -sS -i -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/fhir+json" -H "Prefer: return=representation" --data-binary '@-' http://hapi:8080/fhir/Patient
+```
+
+Expect **201** and a Patient with a server-assigned `id`. Replace `1000` below with the returned ID. The authenticated request returns **200**. The same request without a token returns **401**.
+
+```sh
+docker compose run --rm -T curl -sS -i -H "Authorization: Bearer $TOKEN" http://hapi:8080/fhir/Patient/1000
+docker compose run --rm -T curl -sS -i http://hapi:8080/fhir/Patient/1000
+```
+
+## Access DICOMweb
+
+```sh
+docker compose run --rm -T curl -sS -i -H "Authorization: Bearer $TOKEN" "http://orthanc:8042/dicom-web/studies?limit=1"
+```
+
+An administrator-only token gets **403**. For a successful QIDO query, assign `clinician` to a user in **healthcare**. As the FHIR administrator, use the same POST pattern as above with the appropriate type in the URL and these resource bodies in order. Substitute the Keycloak user ID from the user's details page and the two IDs HAPI returns.
+
+```json
+{"resourceType":"Organization","active":true,"name":"Example"}
+```
+
+```json
+{"resourceType":"Practitioner","active":true,"identifier":[{"system":"urn:healthcare:keycloak:healthcare","value":"KEYCLOAK_USER_ID"}]}
+```
+
+```json
+{"resourceType":"PractitionerRole","active":true,"practitioner":{"reference":"Practitioner/PRACTITIONER_ID"},"organization":{"reference":"Organization/ORGANIZATION_ID"},"code":[{"coding":[{"system":"urn:healthcare:role","code":"clinician"}]}]}
+```
+
+Sign in as the clinician and repeat the query. An empty archive returns **200** and `[]`. To store or retrieve images, link the Practitioner to the Patient in an active CareTeam. The DICOM Patient ID and issuer must identify one Patient through the configured identifier mapping. The example policies allow retrieval only when every requested instance is MR.
+
+## Run the demo
+
+Stop normal mode with `docker compose down` first if using the default Keycloak port.
+
+```sh
+docker compose -p healthcare-abac-demo -f compose.demo.yaml up -d --build --wait
+docker compose -p healthcare-abac-demo -f compose.demo.yaml run --rm --build demo
+```
+
+Alice belongs to Patient A's CareTeam. The client expects **200** for Patient A and MR study A, **403** for Patient B and MR study B. It exits nonzero on any mismatch. Compose can rebuild and restart dependencies during the second command. For later requests against the running demo, omit `--build`.
+
+The demo adds synthetic accounts and a separate automation client. Its HAPI build loads fixed IDs before accepting traffic. A one-time job uploads the DICOM instances through authorized STOW requests as Bob and Alice. Startup preserves edits. The demo builds without the root `tests/` directory.
+
+For a generated human login, run the first command below and open the [account console](http://localhost:8180/realms/healthcare/account/). The second command makes a custom request as Bob. Supply a username, `fhir` or `dicom`, and a path relative to the API root.
+
+```sh
+docker compose -p healthcare-abac-demo -f compose.demo.yaml run --rm demo demo.py login
+docker compose -p healthcare-abac-demo -f compose.demo.yaml run --rm demo demo.py bob fhir "/Patient?_count=1"
+```
+
+Bob can read Patient A through his affiliation and Patient B through his CareTeam. Only B's images are available to him. Nancy is a nurse on A's team. Other accounts include `admin` and `visitor`.
+
+## Run the tests
+
+Stop the demo on a small laptop before starting the suite.
+
+```sh
+docker compose -p healthcare-abac-demo -f compose.demo.yaml down
+docker compose -p healthcare-abac-tests -f compose.test.yaml run --rm --build tests
+```
+
+Expect `ABAC unit suite passed` and a final Python `OK` for 131 tests in total. The runner checks the exact starting FHIR history and SOP Instance UIDs. It uses its own Keycloak, writable policy copy, test identities and failure simulator. HAPI and Orthanc use temporary storage. Run one suite at a time. Repeat the command after interruption.
+
+An optional host check, `python tests/check_modes.py`, uses Python 3 and Compose to check storage separation, build targets and published ports without starting services.
+
+## Configure authorization policies
+
+SAPL watches [policies/](policies/). A change in that directory affects both normal and demo modes on the same checkout. Use a disposable demo checkout for this example.
+
+```sh
+docker compose -p healthcare-abac-demo -f compose.demo.yaml run --rm demo demo.py nancy fhir /Organization/hospital-a
+```
+
+Expect **403**. Copy [tests/organization.sapl](tests/organization.sapl) to `policies/organization.sapl`. The rule grants nurses read access when `resource.currentResource.active == true`. Repeat the request after reload for **200**. Remove the copy and confirm **403** before running the tests. No rebuild is needed.
+
+## Configure resource attributes
 
 Use [config/attributes.json](config/attributes.json) and the [Condition test policy](tests/condition.sapl) as a worked example.
 
@@ -90,8 +186,38 @@ Each Bundle entry needs authorization. HAPI executes batch entries serially, wri
 
 **DICOMweb** uses `/dicom-web`. QIDO-RS filters studies, series and instances before applying offset and limit. WADO-RS retrieves a study, series or instance and supports `/metadata`. The sample rules require every requested instance to be MR. STOW-RS accepts multipart uploads at `/studies` or a specific study, with independent part decisions. Patient ID and issuer map to a unique FHIR Patient identifier through `archives.orthanc`. Configure extra scalar DICOM tags in `tags`.
 
+## Storage, persistence and shutdown
+
+```sh
+docker compose logs --tail 100
+docker compose down
+docker compose -p healthcare-abac-demo -f compose.demo.yaml down
+docker compose -p healthcare-abac-tests -f compose.test.yaml down
+```
+
+Use the command for your mode. Ordinary `down` preserves named volumes. Start again with the same project name and mode. Normal and demo each keep their own Keycloak database, imported realm, server credentials, FHIR database and Orthanc archive. Each deployment generates independent secrets. Never share credentials or copy individual volumes between projects. Back up or restore all volumes for one project together with services stopped. Adding `-v` to `down` deletes named volumes.
+
+**Keep an earlier demo.** The previous default was a demo. Stop it using its old checkout and project name, without `-v`. The new default uses project `healthcare-abac-normal` and separate volume names. To reopen the old demo, find its original project name from `docker volume ls` (the prefix before `_client-data`). Substitute it for `healthcare-abac-demo` in **both** demo commands and when stopping. The demo retains the previous volume keys and initialization markers. Use the same Keycloak port for that project. No data migration or reset is required.
+
+**Ports.** Only Keycloak is published continuously, at `127.0.0.1:8180`. ABAC, SAPL, the attribute readers and clinical APIs have no host bindings. Normal and demo conflict on the default port. Set `KEYCLOAK_PORT=18180` in a local `.env` file for a different port, then use that port in browser URLs. The Keycloak hostname and ABAC issuer follow it. `LOGIN_PORT=8766` changes the temporary normal login callback. Choose ports before first start. [Keycloak skips an existing realm on startup](https://www.keycloak.org/server/importExport). If changing a registered redirect later, update **healthcare → Clients → clinical → Valid redirect URIs** to the exact new URL (`http://127.0.0.1:8766/` in normal mode or the demo account console URL for its Keycloak port). Tests always use the original internal issuer and publish nothing.
+
+**Startup issues.** Check free memory, port conflicts and the affected project's logs. The setup job exits after initialization. Missing or inconsistent credentials stop startup. Restore a matching set of volumes if storage is incomplete. A failed demo upload leaves the archive marker unset. After fixing the cause, start the demo again. Existing identical instances are safe to resubmit.
+
+## Repository structure
+
+| Path | Responsibility |
+| --- | --- |
+| [abac-service/](abac-service/), [hapi/](hapi/), [orthanc/](orthanc/) | Integrations and service tests under `src/` and `test/` |
+| [policies/](policies/), [config/](config/) | SAPL rules and example attribute mappings |
+| [setup/](setup/) | Realm, OAuth clients, reader accounts, roles, secrets and storage permissions |
+| [demo/](demo/) | Synthetic identities and data, fixed-ID importer, STOW job and demo client |
+| [tests/](tests/) | Test setup, integration runner, test policies, faults and deployment checks |
+| [login.py](login.py) | Interactive PKCE client for normal mode |
+| [compose.base.yaml](compose.base.yaml) | Shared service definitions for [normal](compose.yaml), [demo](compose.demo.yaml) and [test](compose.test.yaml) |
+
 ## Limits
 
+- This MVP uses local HTTP, Keycloak development mode and file-backed databases. Anyone with Docker control can read volumes and secrets. Keep it on a trusted development machine.
 - HAPI accepts strict JSON and checks required top-level fields. Full profile validation, XML and FHIRPath Patch, conditional writes, nested Bundles and repeated writes to one transaction target are unsupported. Native Orthanc downloads, DIMSE, frames, rendering and bulk data are closed.
 - HAPI admits four concurrent reads and eight waiting or active writes and Bundles. A fair lock makes writes and Bundles exclusive. Private callbacks bypass both gates but still need workers and database connections. Overload or an unavailable decision returns 503. Intermittent dependency latency remains possible.
 - A clinical request has a 30-second budget. HAPI allows 1,500 ABAC calls, 50 Bundle entries, 1 MiB request bodies and 4,096-character queries or 4,096-byte search forms. Pages default to 20 results, up to 100. Selection and include expansion each allow 500 candidates. Up to 500 token-bound continuations last 120 seconds. Restart an expired search.

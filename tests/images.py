@@ -2,7 +2,7 @@ import secrets
 from email import policy
 from email.parser import BytesParser
 
-from client import dicomweb
+from client import stow
 from fixtures import ROOT
 
 
@@ -20,12 +20,7 @@ def target(study, series=None, instance=None):
 
 
 def store(user, parts, study=None):
-    boundary = secrets.token_hex(16)
-    delimiter = ("--" + boundary).encode()
-    body = b"".join(delimiter + b"\r\nContent-Type: application/dicom\r\n\r\n" + data + b"\r\n" for data in parts)
-    headers = {"Content-Type": f'multipart/related; type="application/dicom"; boundary={boundary}',
-               "Accept": "application/dicom+json"}
-    return dicomweb(user, target(study) if study else "/studies", "POST", body + delimiter + b"--\r\n", **headers)
+    return stow(user, parts, target(study) if study else "/studies")
 
 
 def files(response):

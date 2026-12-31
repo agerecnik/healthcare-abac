@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inspect } from 'node:util';
 import { ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
-import type { Lookups } from './attributes.js';
-import { LookupScopes } from './lookup-scopes.js';
+import type { Lookups } from '../src/attributes.js';
+import { LookupScopes } from '../src/lookup-scopes.js';
 
 // Only object identity matters here. No clinical reader is needed.
 const create = () => ({} as Lookups);

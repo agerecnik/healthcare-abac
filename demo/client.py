@@ -1,5 +1,6 @@
 import http.client
 import json
+import secrets
 from functools import cache
 from pathlib import Path
 from urllib.parse import urlencode
@@ -47,3 +48,12 @@ def fhir(user_token, path, method="GET", body=None, **headers):
 
 def dicomweb(user_token, path, method="GET", body=None, **headers):
     return request(DICOM, "/dicom-web" + path, user_token, method, body, headers)
+
+
+def stow(user_token, parts, path="/studies"):
+    boundary = secrets.token_hex(16)
+    delimiter = ("--" + boundary).encode()
+    body = b"".join(delimiter + b"\r\nContent-Type: application/dicom\r\n\r\n" + data + b"\r\n" for data in parts)
+    headers = {"Content-Type": f'multipart/related; type="application/dicom"; boundary={boundary}',
+               "Accept": "application/dicom+json"}
+    return dicomweb(user_token, path, "POST", body + delimiter + b"--\r\n", **headers)

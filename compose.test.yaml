@@ -1,14 +1,96 @@
-include:
-  - path: [compose.base.yaml, tests/overrides.yaml]
+name: healthcare-abac-tests
 
 services:
+  setup:
+    extends: {file: compose.base.yaml, service: setup}
+    build: &test-build
+      context: ./demo
+      target: test
+      additional_contexts:
+        suite: ./tests
+        initialization: ./setup
+    command: setup_tests.py
+    environment:
+      KEYCLOAK_PORT: 8180
+    volumes:
+      - client-data:/client-data
+      - ./policies:/samples:ro
+      - test-policies:/policies
+      - faults:/faults
+
+  keycloak:
+    extends: {file: compose.base.yaml, service: keycloak}
+    environment:
+      KC_HOSTNAME: http://localhost:8180
+
+  sapl:
+    extends: {file: compose.base.yaml, service: sapl}
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    volumes:
+      - test-policies:/pdp/data:ro
+
+  hapi:
+    extends: {file: compose.base.yaml, service: hapi}
+    build:
+      target: test
+      additional_contexts:
+        fixtures: ./demo
+    restart: always
+    volumes:
+      - {type: tmpfs, target: /data, tmpfs: {mode: 01777}}
+      - faults:/faults
+      - ./tests/health.sh:/health.sh:ro
+    healthcheck:
+      test: ["CMD", "/private/busybox", "sh", "/health.sh", "hapi", "java", "-cp", "/app/extra-classes", "healthcare.Health"]
+    environment:
+      ABAC_URL: http://faults:3000
+      HAPI_FHIR_CUSTOMINTERCEPTORCLASSES: healthcare.FhirProviders,healthcare.BatchRetry,healthcare.LockChecks
+
+  orthanc:
+    extends: {file: compose.base.yaml, service: orthanc}
+    restart: always
+    volumes:
+      - {type: tmpfs, target: /data, tmpfs: {mode: 01777}}
+      - faults:/faults
+      - ./tests/health.sh:/health.sh:ro
+    healthcheck:
+      test: ["CMD", "sh", "/health.sh", "orthanc", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8042/health')"]
+    environment:
+      ABAC_HOST: faults:3000
+
+  abac:
+    extends: {file: compose.base.yaml, service: abac}
+    environment:
+      KEYCLOAK_PORT: 8180
+      CLINICAL_CLIENTS: clinical,automation,short-lived
+      EXTRA_CLAIMS: testIdentity
+      SAPL_URL: http://faults:3000/sapl
+      FHIR_READER_URL: http://faults:3000/fhir
+      DICOM_READER_URL: http://faults:3000/dicom
+    depends_on:
+      faults: {condition: service_started}
+
+  faults:
+    build: *test-build
+    networks: [default, policy]
+    command: faults.py
+    volumes:
+      - faults:/faults
+
+  unit:
+    build:
+      context: ./abac-service
+      target: test
+    network_mode: none
+
   tests:
     profiles: [test]
     networks: [default, policy]
-    build: ./tests
+    build: *test-build
     command: run.py
     environment:
-      PYTHONPATH: /orthanc-src
+      PYTHONPATH: /orthanc/src
     depends_on:
       unit: {condition: service_completed_successfully}
       abac: {condition: service_healthy}
@@ -18,4 +100,19 @@ services:
       - client-data:/client-data:ro
       - test-policies:/policies
       - faults:/faults
-      - ./orthanc:/orthanc-src:ro
+      - ./orthanc/src:/orthanc/src:ro
+      - ./orthanc/test:/orthanc/test:ro
+
+networks:
+  policy: {internal: true}
+
+volumes:
+  faults:
+  test-policies:
+  realm: {name: "${COMPOSE_PROJECT_NAME}_test-realm"}
+  hapi-config: {name: "${COMPOSE_PROJECT_NAME}_test-hapi-config"}
+  orthanc-config: {name: "${COMPOSE_PROJECT_NAME}_test-orthanc-config"}
+  abac-config: {name: "${COMPOSE_PROJECT_NAME}_test-abac-config"}
+  fhir-data: {name: "${COMPOSE_PROJECT_NAME}_test-fhir-data"}
+  identity: {name: "${COMPOSE_PROJECT_NAME}_test-identity"}
+  client-data: {name: "${COMPOSE_PROJECT_NAME}_test-client-data"}

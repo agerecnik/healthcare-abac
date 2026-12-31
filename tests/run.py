@@ -10,7 +10,9 @@ from pathlib import Path
 from pydicom import dcmread
 
 from client import dicomweb, fhir, request, token
-from fixtures import dicom, resources, studies
+from fixtures import dicom, studies
+from seed import seed_archive
+from setup_tests import test_resources
 
 
 def wait_ready():
@@ -33,7 +35,7 @@ def wait_ready():
 
 def check_fresh_data():
     identities = json.loads(Path("/client-data/test.json").read_text())["identities"]
-    expected = sorted((row["resourceType"], row["id"], "1") for row in resources(identities))
+    expected = sorted((row["resourceType"], row["id"], "1") for row in test_resources(identities))
     status, history, _ = fhir(token("admin"), "/_history?_count=100")
     if status != 200:
         raise RuntimeError("Could not verify the synthetic FHIR history")
@@ -42,6 +44,7 @@ def check_fresh_data():
     if versions != expected:
         raise RuntimeError("Unexpected FHIR history before the first test")
 
+    seed_archive()
     expected_uids = sorted(dcmread(BytesIO(dicom(*args))).SOPInstanceUID for args in studies.values())
     instance_uids = []
     for user in ("alice", "bob"):
@@ -57,8 +60,12 @@ def check_fresh_data():
 if __name__ == "__main__":
     wait_ready()
     check_fresh_data()
-    print("ABAC unit suite passed. Running SAPL and clinical HTTP integration tests.")
-    modules = [path.stem for path in sorted(Path(".").glob("test_*.py"))]
-    suite = unittest.defaultTestLoader.loadTestsFromNames(modules)
+    print("ABAC unit suite passed. Running Orthanc unit tests and SAPL and clinical integration tests.")
+    suite = unittest.TestSuite()
+    for directory in ("/orthanc/test", "."):
+        tests = unittest.TestLoader().discover(directory, pattern="test_*.py")
+        if not tests.countTestCases():
+            raise RuntimeError(f"No tests discovered in {directory}")
+        suite.addTests(tests)
     result = unittest.TextTestRunner(verbosity=2, stream=sys.stdout).run(suite)
     sys.exit(0 if result.wasSuccessful() else 1)

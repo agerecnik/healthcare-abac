@@ -4,6 +4,8 @@ import { config, keys, Server, Subject } from './config.js';
 import { postForJson } from './http.js';
 
 const oidc = 'http://keycloak:8080/realms/healthcare/protocol/openid-connect/';
+const issuer = `http://localhost:${process.env.KEYCLOAK_PORT ?? '8180'}/realms/healthcare`;
+const clinicalClients = (process.env.CLINICAL_CLIENTS ?? 'clinical').split(',');
 const signingKeys = createRemoteJWKSet(new URL(oidc + 'certs'), { timeoutDuration: 2500 });
 
 export async function authenticate(header: string, reader?: Server): Promise<Subject> {
@@ -12,16 +14,16 @@ export async function authenticate(header: string, reader?: Server): Promise<Sub
       throw new Error();
     }
     const { payload } = await jwtVerify(header.slice(7), signingKeys, {
-      issuer: config.issuer, audience: reader ? reader + '-reader' : 'healthcare',
+      issuer, audience: reader ? reader + '-reader' : 'healthcare',
       algorithms: ['RS256'], requiredClaims: ['sub', 'iat', 'exp'], maxTokenAge: '15m'
     });
-    const clients = reader ? [reader + '-reader'] : ['clinical', 'automation', 'short-lived'];
+    const clients = reader ? [reader + '-reader'] : clinicalClients;
     if (payload.typ !== 'Bearer' || !clients.includes(String(payload.azp)) || !payload.sub) {
       throw new Error();
     }
     const roles = (payload.realm_access as { roles: string[] })?.roles ?? [];
     const claims = Object.fromEntries(config.claims.map(name => [name, payload[name]]));
-    return { issuer: config.issuer, id: payload.sub, roles, claims };
+    return { issuer, id: payload.sub, roles, claims };
   } catch {
     throw new UnauthorizedException();
   }

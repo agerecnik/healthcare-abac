@@ -1,5 +1,57 @@
 # MVP progress
 
+## Separate deployment modes
+
+The [README](README.md) contains the current commands. This milestone supersedes the demo-by-default startup instructions in section 8 of the original [MVP specification](HEALTHCARE_ABAC_MVP.md) and the historical results below.
+
+### Decisions
+
+- Each mode has one Compose entry point. All three extend the common services in [compose.base.yaml](compose.base.yaml). The old override files are gone. Normal and test volumes have mode-specific names under the Compose project. Demo retains the old project-scoped volume keys. An earlier demo can reopen its volumes with its original project name.
+- [Setup](setup/initialize.py) prepares storage, the healthcare realm, roles, PKCE client, server keys and confidential reader accounts. Normal mode generates one temporary Keycloak administrator password for the master realm. It creates no application users. Setup checks its completion marker and matching credentials before reuse. Keycloak imports once. The ABAC service takes its issuer port from the same setting as Keycloak. Automation clients and test claims are enabled only by the modes that use them.
+- [Login](login.py) uses a loopback callback, state and S256 PKCE. The private curl client reaches HAPI and Orthanc on a separate internal network. Their clinical listeners also serve private attribute routes. Keeping those ports unpublished avoids a gateway or host access to those routes. The only continuous host binding in normal and demo modes is Keycloak on loopback.
+- [Demo setup](demo/setup.py) generates the synthetic accounts and fixed-ID FHIR input. Public POST assigns IDs and PUT requires an existing record. The [import listener](demo/ImportResources.java) therefore runs only in demo and test builds, before request admission, using the existing HAPI storage calls. Normal HAPI has no fixture reader or marker requirement.
+- Orthanc no longer imports files or accepts unchecked instances during startup. The [archive loader](demo/seed.py) submits authorized STOW requests as the two clinicians and checks each report. Demo startup waits for this job and keeps the original archive marker. The test runner uploads after the temporary stores are ready and verifies the expected instance set. No policy, clinical admission, timeout, lookup cache or automatic retry was added or relaxed.
+
+### Verification
+
+Verification used Docker Desktop with Linux containers, Compose v2.31.0-desktop.2 and one build at a time on the 8 GB laptop. Clean source copies included current tracked and untracked sources, excluded ignored files and kept the existing working tree and index intact. Only disposable synthetic records were used. No load or sustained performance run was made.
+
+**Normal.** Ran `docker compose up -d --build --wait` without `demo/`, `tests/` or service test directories. All readiness checks passed. The healthcare realm had no human users, the clinical client had password grants disabled and both reader service accounts were enabled. The bootstrap password established master access. A permanent master administrator took over and removed the temporary user. The acceptance check used Keycloak's admin API for these operations and for assigning healthcare realm roles.
+
+The login helper completed the actual authorization code exchange with a local HTTP client following Keycloak's form and redirect. The first client simulation needed browser-style handling of secure localhost cookies. An application administrator saw empty system history. The stopped Orthanc index had zero instances. The README Patient POST returned 201, GET returned 200, no token returned 401 and an unassigned user received 403. Native Orthanc access and administrator-only QIDO both returned 403.
+
+After `down` and another build and start with `KEYCLOAK_PORT=18180`, the service key checksum, two acceptance users and sole Patient version matched. The temporary master user stayed deleted. The Organization, Practitioner and PractitionerRole examples each returned 201. The newly affiliated clinician signed in and received 200 with an empty QIDO list. The offline archive count remained zero. Image inspection found the 24 normal HAPI classes, seven ABAC sources and compiled modules, five Orthanc modules and native plugin, and only the initialization script in the setup application directory.
+
+**Demo.** Ran both README commands without the root `tests/` directory. Compose waited for successful STOW completion. On this Compose version `run --build demo` also rebuilt dependencies and restarted services. The original demonstration returned 200 for Patient A and MR study A, 403 for Patient B and MR study B. Initial history matched all 18 version-one resources, and QIDO matched the five expected instance UIDs. The login helper and Bob query worked. Nancy's Organization request changed from 403 to 200 and back to 403 as the example rule was added and removed in the disposable checkout.
+
+After editing a phone number and uploading an MR instance, recreated the demo with `down` and `up -d --wait`. The client returned all four expected statuses again. The same service credentials, 19 precise FHIR history entries including the edited Patient at version 2, six distinct SOP Instance UIDs and all 740 bytes of the extra MR instance survived.
+
+**Tests.** Existing Docker resources used the documented test project name. Validated that configuration and ran `docker compose -p healthcare-abac-modes-tests -f compose.test.yaml run --rm --build tests` to avoid touching those resources. All **131 original tests passed**. The eight TypeScript tests and 123 Python tests matched the original test names exactly once. The test case files and assertions were unchanged. Python took 259.170 seconds after verifying 22 version-one resources and five expected SOP Instance UIDs.
+
+**Isolation.** Docker reported temporary mounts for both test clinical stores and no published test ports. The service key checksums differed across the three projects. Hashing the paths and contents of every file on the seven stopped normal volumes and eight stopped demo volumes before and after the suite showed no changes. Separate temporary filesystem checks verified first setup, repeated setup, recognition of the earlier empty demo marker and failure on mismatched keys or missing setup state. No existing user volumes were opened for migration.
+
+All four Compose files validated. [Deployment checks](tests/check_modes.py) also compared resolved mounts with the same explicit project name. Python parsing, documentation links and `git diff --check` passed. The original SAPL files and npm lockfile matched the baseline.
+
+### Size
+
+Physical lines of the working tree including blanks and comments. The baseline includes the uncommitted repository reorganization already present at the start of this milestone. Tests include their Compose file and service test directories. The build category includes the other Compose files, project settings and shared configuration. Documentation and the generated npm lockfile are excluded.
+
+| Component | Before | After |
+| --- | ---: | ---: |
+| HAPI, Orthanc and ABAC service sources | 2,885 | 2,857 |
+| SAPL policies | 79 | 79 |
+| Normal setup and login | 0 | 148 |
+| Demo directory | 279 | 320 |
+| Tests and support | 2,768 | 2,837 |
+| Other configuration and builds | 287 | 412 |
+| **Total** | **6,298** | **6,653** |
+
+### Remaining limitations
+
+This is a local HTTP deployment using Keycloak development mode. Docker operators can read the credentials. The normal client uses a temporary loopback redirect. Supporting direct host clients would require separating the clinical and private routes. The fixed-ID loader depends on HAPI startup ordering. The existing [clinical limits](README.md#limits) and the possibility of intermittent 503 responses remain. The original demo specification and earlier results below describe their respective milestones.
+
+## Earlier MVP milestones
+
 Implemented H1–H3, H5 and M1–M8. Verification used the working tree on Docker Desktop with Linux containers and Compose v2.31.0-desktop.2. The demo and test projects have separate credentials and storage.
 
 - Regression tests against the previous images reproduced PATCH disclosure before authorization, ambiguous decisions, mismatched Patient lookups, inactive Practitioner access, lost QIDO fields and incorrect STOW reports.
@@ -99,17 +151,17 @@ Physical lines including comments and blanks, counted from the working tree. App
 
 ## H4 Phase 6A
 
-**Experimental only.** The original [measurements](experiments/phase6a/README.md) used the existing isolated test stack, synthetic fixtures and a disposable copy of the HAPI 8.12.0 integration. No application code, policy, timeout, dependency or regression test changed. The main implementation still serialized clinical requests at this milestone.
+**Experimental only.** The Phase 6A comparison used the existing isolated test stack, synthetic fixtures and a disposable copy of the HAPI 8.12.0 integration. No application code, policy, timeout, dependency or regression test changed. The main implementation still serialized clinical requests at this milestone.
 
 ### Runtime and request budgets
 
 - The running HAPI process reported HikariCP 5.1.0 with 10 maximum connections, 10 minimum idle and a 30 s acquisition timeout against file-backed H2 on test tmpfs. Tomcat 10.1.59 reported 10 core and 200 maximum worker threads, 8,192 connections and an accept backlog of 100. The HAPI JVM saw two processors and a 520 MiB maximum heap. Docker reported eight logical CPUs and 3.75 GiB RAM.
-- [FhirRequestFilter](hapi/FhirRequestFilter.java) authenticated before its 12-slot, fail-fast clinical semaphore. Its fair mutex had a 15 s timed acquisition and covered response flushing. In the experiment a fair `ReentrantReadWriteLock` shared GET and form POST search. Other clinical requests took the exclusive side, including read-only batches and transactions. The authenticated private attribute endpoint bypassed both gates in both modes.
-- [Authorization](hapi/Authorization.java) starts the 30 s budget before authentication. Up to 1,500 ABAC calls including authentication are shared across the whole request and its Bundle entries. Lock waiting consumes elapsed time. Each outbound call uses at most 10 s or the remaining budget, with a 2 s connect timeout. The budget is checked at calls and does not forcibly cancel HAPI, database work or socket writes. Each private callback is another HTTP request with its own authentication, worker and database access. ABAC gives a reader call 3 s and a SAPL call 7.5 s. A pool wait can outlive those calls.
+- [FhirRequestFilter](hapi/src/FhirRequestFilter.java) authenticated before its 12-slot, fail-fast clinical semaphore. Its fair mutex had a 15 s timed acquisition and covered response flushing. In the experiment a fair `ReentrantReadWriteLock` shared GET and form POST search. Other clinical requests took the exclusive side, including read-only batches and transactions. The authenticated private attribute endpoint bypassed both gates in both modes.
+- [Authorization](hapi/src/Authorization.java) starts the 30 s budget before authentication. Up to 1,500 ABAC calls including authentication are shared across the whole request and its Bundle entries. Lock waiting consumes elapsed time. Each outbound call uses at most 10 s or the remaining budget, with a 2 s connect timeout. The budget is checked at calls and does not forcibly cancel HAPI, database work or socket writes. Each private callback is another HTTP request with its own authentication, worker and database access. ABAC gives a reader call 3 s and a SAPL call 7.5 s. A pool wait can outlive those calls.
 
 ### Warm comparison
 
-One application stack ran on the development laptop. Both modes used identical instrumentation, fixture data, proxy, SAPL policies and admission settings in the same JVM. No builds ran during measurement. Each mode and load level had eight warm-up reads, then two 24-request windows in opposite mode order. All 384 timed requests were nurse GETs of `Patient/a` with membership checks. Each generated three private attribute requests and five HAPI-to-ABAC calls including callback authentication. Each response was checked for the expected Patient. [Per-window measurements](experiments/phase6a/measurements.csv) include JVM CPU, heap and lock queue samples.
+One application stack ran on the development laptop. Both modes used identical instrumentation, fixture data, proxy, SAPL policies and admission settings in the same JVM. No builds ran during measurement. Each mode and load level had eight warm-up reads, then two 24-request windows in opposite mode order. All 384 timed requests were nurse GETs of `Patient/a` with membership checks. Each generated three private attribute requests and five HAPI-to-ABAC calls including callback authentication. Each response was checked for the expected Patient. Each measurement window included samples of JVM CPU, heap use and the lock queue.
 
 | Lock | Clients | Requests/s | Median ms | p95 ms | Errors / 48 | Peak active DB | Peak DB waiters | Peak busy HTTP workers |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -127,7 +179,7 @@ The application sampler ran approximately every 20 ms. Across 23 Docker snapshot
 ### Functional probes
 
 - At the storage pre-access hook, 1, 2, 4 and 8 shared readers held the corresponding number of database connections at once. Under the mutex only one reached the hook and seven waited at load eight. An independent CareTeam callback completed in each case. At eight shared readers the remaining two connections served the callbacks, with intermittent contention. Peak sampled pool waiters after synchronized release were ten on the first run and zero on the repeat. This count covers the entire pool, including background work. In two controlled boundary checks ten administrator reads held all ten connections. A private callback was active on an eleventh worker with a Hikari waiter and progressed after one read was released. This demonstrated pool starvation risk without forcing dependency timeouts or testing an actual deadlock.
-- Concurrent GET and form searches returned different authorized Observations and Patient includes to two users. Two reverse-include requests and three forward-include requests simultaneously replayed their respective continuation. Owner results and replay matched, with no total or extra next link. A different token received 403. The cursor cache is separate from the lookup cache. [AuthorizedPages](hapi/AuthorizedPages.java) binds up to 500 live continuations for 120 s to the original search and token fingerprint. Each replay uses a fresh lookup scope and its own copy of the seen IDs. Two simultaneous system-history continuations returned the same version and issued distinct, independently usable next links.
+- Concurrent GET and form searches returned different authorized Observations and Patient includes to two users. Two reverse-include requests and three forward-include requests simultaneously replayed their respective continuation. Owner results and replay matched, with no total or extra next link. A different token received 403. The cursor cache is separate from the lookup cache. [AuthorizedPages](hapi/src/AuthorizedPages.java) binds up to 500 live continuations for 120 s to the original search and token fingerprint. Each replay uses a fresh lookup scope and its own copy of the seen IDs. Two simultaneous system-history continuations returned the same version and issued distinct, independently usable next links.
 - During two continuous nurse read streams, a queued CareTeam PUT acquired the lock before three later readers. Its 247 ms wait included an intentional hold. The streams completed four and five successful reads before denial. After removal the same token received 403, then 200 after restoration. In mixed transactions paused after nested writes, an independent reader saw the original committed membership and clinical reads stayed queued. A failed explicit read returned 403, preserved the original stored version and allowed the waiting nurse read. Successful commit returned the new CareTeam to the in-transaction GET, advanced storage once and denied the waiting read.
 - A read-only batch held the exclusive lock with 11 queued reads. A thirteenth clinical request returned 503 and a private callback returned 200. Interrupting a queued thread returned **400** through the existing exception mapping. Closing a client before the decision still led to server-side release. A failed team lookup and a stalled authorization returned 503 after 0.23 s and 10.03 s respectively. After each scenario all 12 slots and ten idle connections returned, with no lock or DB waiters or active callbacks, and another nurse read succeeded. Client disconnect did not establish immediate cancellation.
 - [LookupScopes](abac-service/src/lookup-scopes.ts) binds a scope to the server and token fingerprint, with 256 distinct FHIR lookups per scope. The 500-scope limit and fixed 30 s expiration are shared by FHIR pages and DICOM queries. After a quiet interval, 500 distinct scoped decisions through real ABAC and SAPL took 7.25 s at up to eight clients. The next scope and a real HAPI search returned 503 without results. Reuse by the same caller and unscoped authorization succeeded, another caller received 401 for that scope, and direct FHIR read succeeded. At 30.78 s the other caller could create that scope afresh and a HAPI search succeeded. The 500 requests measured creation of scopes directly at ABAC. Only the follow-up FHIR requests traversed HAPI. A sustained average above about 16.7 new scopes/s exceeds the retention capacity, and bursts can fill it sooner.
@@ -144,7 +196,7 @@ The experiment kept 12 slots to compare like with like. A four-slot gate would r
 
 ## H4 Phase 6B
 
-[FhirRequestFilter](hapi/FhirRequestFilter.java) now uses a fair `ReentrantReadWriteLock`. GET and form POST search share the lock. All writes, batches and transactions are exclusive, even when a Bundle contains only reads. The existing HAPI route and media checks still apply. The lock spans the HAPI chain through response flush. [Storage](hapi/Storage.java) retains `setBundleBatchPoolSize(1)` so individual batch entries remain serial.
+[FhirRequestFilter](hapi/src/FhirRequestFilter.java) now uses a fair `ReentrantReadWriteLock`. GET and form POST search share the lock. All writes, batches and transactions are exclusive, even when a Bundle contains only reads. The existing HAPI route and media checks still apply. The lock spans the HAPI chain through response flush. [Storage](hapi/src/Storage.java) retains `setBundleBatchPoolSize(1)` so individual batch entries remain serial.
 
 The former 12 clinical slots are split into **four for reads and eight for writes and Bundles**. Two fail-fast semaphores preserve the total bound and let a writer reach the fair queue with four active readers. Waiting requests count against their own group. A full group or a 15 s lock timeout returns 503. The filter handles interruption during lock acquisition as a cancelled request and returns 503. Private attribute callbacks still authenticate separately and bypass both semaphores and the lock.
 
@@ -168,7 +220,7 @@ Four nurse reads parked at storage pre-access held four connections. A CareTeam 
 
 ### Phase 6B measurements
 
-The same i7-7700HQ laptop with 8 GB RAM and a 3.75 GiB Docker VM ran one stack at a time. Builds finished before warm-up. The table shows two runs of the corrected filter, each with eight warm-up reads per level, two 24-request windows per level and 480 sustained reads at four clients. Each nurse GET of `Patient/a` used a fresh connection, real SAPL decisions and private callbacks. The original CareTeam participants had been restored after the transaction probes. Rates count successful responses over the entire interval. Latencies cover successful responses only. The [window data](experiments/phase6a/phase6b.csv) also record all-response timings, CPU and connection counts.
+The same i7-7700HQ laptop with 8 GB RAM and a 3.75 GiB Docker VM ran one stack at a time. Builds finished before warm-up. The table shows two runs of the corrected filter, each with eight warm-up reads per level, two 24-request windows per level and 480 sustained reads at four clients. Each nurse GET of `Patient/a` used a fresh connection, real SAPL decisions and private callbacks. The original CareTeam participants had been restored after the transaction probes. Rates count successful responses over the entire interval. Latencies cover successful responses only. Each window also recorded timings for all responses, CPU use and connection counts.
 
 | Clients | Run | HTTP 200 | HTTP 403 | HTTP 503 | Successes/s | Median ms | p95 ms | Peak DB / 10 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -199,11 +251,11 @@ The limit applies after authentication and reserves no worker or database connec
 
 **Reproduced and corrected a failure classification defect.** SAPL returned a normal-looking `DENY` after a required lookup failed or while the callback was still running. ABAC accepted it as a policy denial. The replay produced this behavior in both lock modes. The original requests were untraced, so their individual causes remain uncertain.
 
-In the [original measurements](experiments/phase6a/phase6b.csv) both four-client windows had 479 successes and one refusal. The differences between ABAC calls and attribute requests were both 960 (2,400 − 1,440 and 2,398 − 1,438). Those counters have no per-request correlation. **If** all 479 successes each needed three callbacks and the counters covered exactly those requests, the refusals would have used three callbacks and one respectively. A failed Practitioner match could short-circuit after one. A negative membership result, SAPL denial or failed outgoing verification could follow all three. No original trace distinguishes these explanations.
+In the original Phase 6B measurements, both four-client windows had 479 successes and one refusal. The differences between ABAC calls and attribute requests were both 960 (2,400 − 1,440 and 2,398 − 1,438). Those counters have no per-request correlation. **If** all 479 successes each needed three callbacks and the counters covered exactly those requests, the refusals would have used three callbacks and one respectively. A failed Practitioner match could short-circuit after one. A negative membership result, SAPL denial or failed outgoing verification could follow all three. No original trace distinguishes these explanations.
 
 ### Diagnostic coverage
 
-[Reproduction instructions](experiments/refusals/README.md) cover a disposable HAPI and ABAC build. The test proxy forwards a random request ID. The trace links clinical and reader authentication, HAPI access and final verification, ABAC lookups, the SAPL decision request and its separate HTTP attribute callback. ABAC restores the correlation ID from the per-decision callback closure and records the SAPL response before mapping it to an application decision. This observes the SAPL boundary and the actual membership predicates. It cannot explain the PDP's internal rule evaluation. Traces contain status codes, stages, timings, counts, flags and fixed labels. They omit credentials, capability URLs, user and resource IDs and payloads.
+The investigation used disposable builds of HAPI and the ABAC service. The test proxy forwards a random request ID. The trace links clinical and reader authentication, HAPI access and final verification, ABAC lookups, the SAPL decision request and its separate HTTP attribute callback. ABAC restores the correlation ID from the per-decision callback closure and records the SAPL response before mapping it to an application decision. This observes the SAPL boundary and the actual membership predicates. It cannot explain the PDP's internal rule evaluation. Traces contain status codes, stages, timings, counts, flags and fixed labels. They omit credentials, capability URLs, user and resource IDs and payloads.
 
 Direct reads use a new `Lookups` instance for each decision. They supply no page scope, so the 500-scope limit does not apply. HAPI's `Storage.search` uses synchronous bounded JPA searches and disables persisted search result reuse. Authentication, authorization deadlines, default denial, business policies and response verification were unchanged. No failed request was retried.
 
@@ -270,14 +322,14 @@ The MVP uses HAPI FHIR R4 8.12.0 for request routing, parsing, CRUD, JSON Patch,
 
 ### What remains in the integration
 
-- [FhirRequestFilter](hapi/FhirRequestFilter.java) authenticates requests and separates private readers from clinical admission and locking. It checks the HTTP method, size and unsupported overrides before dispatch. [FhirAuthorization](hapi/FhirAuthorization.java) checks the actual HAPI interaction and connects the lifecycle hooks. HAPI's JSON parser is strict. The integration checks for duplicate properties and missing mandatory top-level fields.
-- [Authorization](hapi/Authorization.java) distinguishes required grants from optional reads. [WriteChecks](hapi/WriteChecks.java) belongs to the interceptor. A successful prepatch read check cannot authorize the subsequent change or its returned representation. The precommit comparison, in-transaction readback and final outgoing checks run at different times and guard different values. [Changes](hapi/Changes.java) now separates same-length edits and moves from insertions and removals.
-- [Storage](hapi/Storage.java) shares bounded JPA searches between attribute reads and include expansion. [AuthorizedPages](hapi/AuthorizedPages.java) and [PageQuery](hapi/PageQuery.java) filter before pagination, independently check includes and historical versions and reauthorize continuations. Raw offsets or native totals could expose hidden rows.
-- [FhirProviders](hapi/FhirProviders.java) validates supported Bundle entries and coordinates mixed transactions. HAPI runs native transaction GETs after commit. The outer Spring transaction keeps explicit read failures capable of rolling back writes. HAPI 8.12 still needs the ordinary batch GET classification correction, original client version preservation, weak ETag formatting and removal of unsafe diagnostic outcomes.
+- [FhirRequestFilter](hapi/src/FhirRequestFilter.java) authenticates requests and separates private readers from clinical admission and locking. It checks the HTTP method, size and unsupported overrides before dispatch. [FhirAuthorization](hapi/src/FhirAuthorization.java) checks the actual HAPI interaction and connects the lifecycle hooks. HAPI's JSON parser is strict. The integration checks for duplicate properties and missing mandatory top-level fields.
+- [Authorization](hapi/src/Authorization.java) distinguishes required grants from optional reads. [WriteChecks](hapi/src/WriteChecks.java) belongs to the interceptor. A successful prepatch read check cannot authorize the subsequent change or its returned representation. The precommit comparison, in-transaction readback and final outgoing checks run at different times and guard different values. [Changes](hapi/src/Changes.java) now separates same-length edits and moves from insertions and removals.
+- [Storage](hapi/src/Storage.java) shares bounded JPA searches between attribute reads and include expansion. [AuthorizedPages](hapi/src/AuthorizedPages.java) and [PageQuery](hapi/src/PageQuery.java) filter before pagination, independently check includes and historical versions and reauthorize continuations. Raw offsets or native totals could expose hidden rows.
+- [FhirProviders](hapi/src/FhirProviders.java) validates supported Bundle entries and coordinates mixed transactions. HAPI runs native transaction GETs after commit. The outer Spring transaction keeps explicit read failures capable of rolling back writes. HAPI 8.12 still needs the ordinary batch GET classification correction, original client version preservation, weak ETag formatting and removal of unsafe diagnostic outcomes.
 
 ### Experiments and regression coverage
 
-Removed the 26-probe H4 prototype and the old Phase 6 sampler, lock alternatives and one-off scripts. [Recorded measurements](experiments/phase6a/README.md) remain available. The [refusal investigation](experiments/refusals/README.md) retains the isolated trace build, delay controls and workload replay. No new performance testing was run.
+Removed the 26-probe H4 prototype and the old Phase 6 sampler, lock alternatives and one-off scripts. Phase 7 retained the benchmark data, isolated trace build, delay controls and workload replay scripts. These were subsequently archived outside the repository. No new performance testing was run.
 
 Four permanent cases cover authorized JSON Patch evaluation failures in Bundles, independent read permission for the version returned by PATCH, simultaneous history replays with usable successor links and slot recovery after interrupting a queued Bundle. The test-only HAPI listener interrupts the actual waiting thread. Its storage hook checks that Bundle resources reach pre-access on the exclusive lock holder. The normal HAPI build excludes this and the batch retry hook. The demo and setup client stage excludes the failure proxy and test policies.
 
@@ -301,7 +353,7 @@ Ran `docker compose -p healthcare-abac-tests -f compose.test.yaml run --rm --bui
 
 ### Phase 7 size and conclusion
 
-Physical lines include comments and blanks. The baseline is the working tree after the refusal investigation. Configuration includes Dockerfiles, Compose and project settings. Tests include their settings, scripts, demo client and fixture setup. Documentation includes the specification, README and progress history. The experiments count includes their own notes and CSV files.
+Physical lines include comments and blanks. The baseline is the working tree after the refusal investigation. Configuration includes Dockerfiles, Compose and project settings. Tests include their settings, scripts, demo client and fixture setup. Documentation includes the specification, README and progress history. The Phase 7 counts predate archival and include the experimental scripts, notes and CSV files.
 
 | Component | Before | After | Change |
 | --- | ---: | ---: | ---: |
@@ -316,3 +368,20 @@ Physical lines include comments and blanks. The baseline is the working tree aft
 HAPI grew from 1,873 to 1,912 lines with more explicit control flow. ABAC remained at 475 and Orthanc at 498. The separate npm lockfile stayed at 1,485 lines.
 
 H4 is complete for the MVP on HAPI 8.12.0. Upgrades must recheck the hook ordering, batch interaction types, version handling and transaction boundaries. The [documented limits](README.md#limits) remain, including a single HAPI instance, live pagination, limited validation and independent FHIR and archive transactions. Intermittent dependency latency can still produce 503. The cleanup left policies, admission limits, pool settings, timeouts, caching and failure behavior unchanged.
+
+## Repository layout
+
+The three services keep application sources under `src/`. [ABAC tests](abac-service/test/), [HAPI test hooks](hapi/test/) and the [Orthanc unit test](orthanc/test/) live with their services. [Demo setup](demo/setup.py) provisions the shared fixtures. [Test setup](tests/setup_tests.py) adds the isolated identities, credentials, policies and fault controls.
+
+The pre-move inventory contained 131 distinct tests. The eight TypeScript tests moved out of the application build. The Python runner discovers one Orthanc unit test and 122 integration tests in separate directories and fails if either directory yields no tests.
+
+### Layout verification
+
+An isolated Git index and `git checkout-index` included new files and excluded ignored files. Compose builds ran one at a time. The application sources (2,885 lines), SAPL policies, attribute mappings and dependency lockfile matched the original files. With fixed synthetic credentials and IDs, the old and new setup scripts produced identical files for both projects.
+
+- `docker compose -p healthcare-abac-tests -f compose.test.yaml run --rm --build tests` passed **all 131 tests**. The eight ABAC and 123 Python results matched the original names exactly once. The Python run started with 22 FHIR versions and five instances and took 259.219 seconds. Test sources matched after accounting for the three TypeScript import changes.
+- The ABAC suite also passed with `run --rm --build unit`. The Orthanc test passed separately with `orthanc/src/` on `PYTHONPATH`.
+- A second checkout omitted the root `tests/` directory. Both README demo commands worked. The account link, login helper and three example requests worked too. Only Keycloak published a port. The eight demo and nine test volumes had no names in common.
+- The normal ABAC image contained seven application sources and seven compiled scripts. HAPI had 24 application class files. Only the test image added `BatchRetry` and `LockChecks`. Orthanc had five Python modules, the C plugin and its settings. The demo and setup images contained just the four project scripts and their dependency. The demo had no test credentials.
+- Before and after `docker compose down`, the README commands returned 200 for Patient A and MR study A and 403 for Patient B and MR study B. The edited phone number at Patient version 2 and all 748 bytes of an additional MR instance survived the restart.
+- The resolved Compose settings preserved the original limits, health checks, networks and clinical storage. Documentation links, file references and `git diff --check` passed.

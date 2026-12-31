@@ -6,25 +6,24 @@ x-ready: &ready
 
 services:
   setup:
-    build: ./tests
-    command: setup.py
+    build: ./setup
     volumes:
       - realm:/import
       - hapi-config:/hapi
       - orthanc-config:/orthanc
       - abac-config:/abac
-      - client-data:/client-data
       - fhir-data:/fhir-data
       - identity:/identity
     network_mode: none
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.4.7
-    command: start-dev --import-realm --hostname=http://localhost:8180 --health-enabled=true
+    command: start-dev --import-realm --health-enabled=true
     environment:
       JAVA_OPTS_KC_HEAP: -Xms64m -Xmx320m
       JAVA_OPTS_APPEND: -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=96m
       KC_LOG_LEVEL: error
+      KC_HOSTNAME: http://localhost:${KEYCLOAK_PORT:-8180}
     depends_on:
       setup: {condition: service_completed_successfully}
     volumes:
@@ -50,6 +49,8 @@ services:
 
   abac:
     build: ./abac-service
+    environment:
+      KEYCLOAK_PORT: ${KEYCLOAK_PORT:-8180}
     networks: [default, policy]
     depends_on:
       keycloak: {condition: service_healthy}
@@ -99,7 +100,6 @@ volumes:
   hapi-config:
   orthanc-config:
   abac-config:
-  client-data:
   fhir-data:
   identity:
 

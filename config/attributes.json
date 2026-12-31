@@ -1,7 +1,6 @@
 {
-  "issuer": "http://localhost:8180/realms/healthcare",
   "practitionerSystem": "urn:healthcare:keycloak:healthcare",
-  "claims": ["organization", "testIdentity"],
+  "claims": ["organization"],
   "fields": {
     "Organization": ["active"],
     "Patient": ["managingOrganization.reference"],

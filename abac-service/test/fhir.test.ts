@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { current, localReference, affiliations, isCareTeamMember } from './fhir.js';
+import { current, localReference, affiliations, isCareTeamMember } from '../src/fhir.js';
 
 const patient = 'Patient/a';
 const practitioner = 'Practitioner/example';
