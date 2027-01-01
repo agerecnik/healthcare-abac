@@ -24,7 +24,7 @@ def wait_ready():
     while time.monotonic() < deadline:
         try:
             if (all((directory / server).read_text().strip() == run for server in ("hapi", "orthanc"))
-                    and request("abac:3000", "/health")[0] == 200):
+                    and request("http://abac:3000", "/health")[0] == 200):
                 (directory / "run").unlink()
                 return
         except OSError:

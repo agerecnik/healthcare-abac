@@ -1,4 +1,4 @@
-import { config, Subject } from './config.js';
+import { config, deployment, Subject } from './config.js';
 import { affiliations, isCareTeamMember, localReference } from './fhir.js';
 import { postForJson } from './http.js';
 import { readerToken } from './identity.js';
@@ -49,8 +49,7 @@ export class Lookups {
   }
 
   private async read(name: string, value: string): Promise<any[]> {
-    const rows = await postForJson(process.env.FHIR_READER_URL ?? 'http://hapi:8080/attributes',
-      { name, value }, await readerToken('hapi'));
+    const rows = await postForJson(deployment.fhirReader, { name, value }, await readerToken('hapi'));
     const lookup = config.lookups[name];
     if (!Array.isArray(rows) || rows.some(row => row.resourceType !== lookup.type
         || typeof row.id !== 'string' || !/^[A-Za-z0-9.-]{1,64}$/.test(row.id))) {
@@ -135,7 +134,7 @@ export class Lookups {
 
   async dicomInstances(target: Target, action: string): Promise<Instance[]> {
     const instances = action === 'dicom.store' ? [target.instance] :
-      await postForJson(process.env.DICOM_READER_URL ?? 'http://orthanc:8042/attributes', target, await readerToken('orthanc'));
+      await postForJson(deployment.dicomReader, target, await readerToken('orthanc'));
     if (!Array.isArray(instances) || (action === 'dicom.study' && !instances.length)
         || instances.some(item => !item || item.studyUid !== target.studyUid
           || (target.seriesUid && item.seriesUid !== target.seriesUid)

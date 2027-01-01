@@ -63,7 +63,7 @@ public class FhirRequestFilter implements Filter {
             if (Collections.list(http.getHeaders("Authorization")).size() != 1) {
                 throw new Refused(401);
             }
-            var auth = new Authorization(http.getHeader("Authorization"), reader);
+            var auth = new Authorization(configuration.abac, http.getHeader("Authorization"), reader);
             if (reader && http.getMethod().equals("POST")) {
                 reply.setContentType("application/json");
                 reply.getWriter().write(storage.attributes(json.readTree(body(http, 4096))).toString());
@@ -111,11 +111,12 @@ public class FhirRequestFilter implements Filter {
         }
     }
 
-    private static void validateClinicalRequest(HttpServletRequest request) {
+    private void validateClinicalRequest(HttpServletRequest request) {
         String path = request.getRequestURI();
+        String base = configuration.basePath;
         String method = request.getMethod();
         String query = request.getQueryString();
-        if ((!path.startsWith("/fhir/") && !path.equals("/fhir"))
+        if (!base.equals(request.getServletPath()) || (!path.startsWith(base + "/") && !path.equals(base))
                 || query != null && !method.equals("GET")
                 || !List.of("GET", "POST", "PUT", "DELETE", "PATCH").contains(method)) {
             throw new Refused(403);
@@ -135,6 +136,11 @@ public class FhirRequestFilter implements Filter {
         if (Collections.list(request.getHeaders("If-Match")).size() > 1) {
             throw new Refused(400);
         }
+    }
+
+    // Compare the raw route after the verified servlet prefix, before any URL decoding.
+    static String clinicalPath(HttpServletRequest request) {
+        return request.getRequestURI().substring(request.getServletPath().length());
     }
 
     // Bound the bytes before servlet form parsing, including requests without Content-Length.

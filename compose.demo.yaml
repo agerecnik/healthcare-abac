@@ -8,14 +8,12 @@ services:
       target: setup
       additional_contexts:
         initialization: ./setup
-    environment:
-      KEYCLOAK_PORT: ${KEYCLOAK_PORT:-8180}
     volumes:
       - client-data:/client-data
 
   keycloak:
     extends: {file: compose.base.yaml, service: keycloak}
-    ports: ["127.0.0.1:${KEYCLOAK_PORT:-8180}:8080"]
+    ports: ["127.0.0.1:${KEYCLOAK_PORT-8180}:8080"]
 
   sapl:
     extends: {file: compose.base.yaml, service: sapl}
@@ -23,7 +21,7 @@ services:
   abac:
     extends: {file: compose.base.yaml, service: abac}
     environment:
-      CLINICAL_CLIENTS: clinical,automation
+      CLINICAL_CLIENTS: ${CLINICAL_CLIENTS-${CLINICAL_CLIENT_ID-clinical},automation}
 
   hapi:
     extends: {file: compose.base.yaml, service: hapi}
@@ -38,7 +36,8 @@ services:
       - archive:/data
 
   seed:
-    build: ./demo
+    extends: {file: compose.base.yaml, service: demo}
+    scale: 1
     command: seed.py
     depends_on:
       abac: {condition: service_healthy}
@@ -49,8 +48,7 @@ services:
       - archive:/data
 
   demo:
-    scale: 0
-    build: ./demo
+    extends: {file: compose.base.yaml, service: demo}
     depends_on:
       seed: {condition: service_completed_successfully}
     volumes:

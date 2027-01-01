@@ -6,6 +6,7 @@ RUN gcc -O2 -shared -fPIC -o /query.so /query.c
 FROM orthancteam/orthanc:26.11.1
 WORKDIR /plugin
 COPY --from=build /query.so .
+COPY --from=configuration deployment.py .
 COPY src/*.py orthanc.json ./
 ENV PYTHONPATH=/plugin
-ENTRYPOINT ["/usr/local/bin/Orthanc", "--logfile=/dev/null", "/plugin/orthanc.json"]
+ENTRYPOINT ["python3", "start.py"]

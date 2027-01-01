@@ -1,5 +1,48 @@
 # MVP progress
 
+## Deployment configuration
+
+[Configuration](README.md#configuration) and [.env.example](.env.example) describe current settings. Earlier sections record the settings and measurements at those milestones.
+
+- Compose supplies the bundled addresses. Changing a listener port updates its default service address and local probe. Only Keycloak is published. Normal and demo share the default service definitions. Test mode explicitly pins identity, service, callback, reader and fault routes.
+- [Python settings](setup/deployment.py) cover provisioning, host login, demo clients and Orthanc startup. The public and internal Keycloak server bases each get the configured realm. The expected issuer defaults to the public realm URL. Initial setup uses the same PKCE client, audience and redirect as the clients and verifier. A new realm needs separate storage. Existing Keycloak imports and reader secrets stay intact.
+- [ABAC deployment settings](abac-service/src/deployment.ts) validate addresses and identity settings before startup. The callback uses a fresh decision ID under the configured SAPL-reachable base. Private readers default to `/attributes` on the clinical **server**, independent of the FHIR and DICOMweb roots. SAPL files, clinical mappings, JWT checks, failure handling, timeouts, admission limits and caches retain their roles.
+- The pinned HAPI starter registers a literal `/fhir/*`. [FhirConfiguration](hapi/src/FhirConfiguration.java) adjusts that existing registration before servlet startup. The filter checks the actual servlet prefix and the raw URI. HAPI still parses operations and generates links. Bundle entries remain relative. The supported metadata operation is instance `$meta`. This change does not enable new operations.
+- [Orthanc startup](orthanc/src/start.py) applies the port and DICOMweb link settings to the JSON loaded by Orthanc. Python reads the effective port and both roots through the plugin API. The C hook collects repeated query fields without knowing the public prefix. Only the authorized QIDO handler consumes them. Local calls still use a private random key on the fixed native route.
+
+### Configuration verification
+
+Docker Desktop, Linux containers, Compose v2.31.0-desktop.2, `COMPOSE_PARALLEL_LIMIT=1`. Each deployment used a new project with fresh volumes. Only one stack ran at a time. No benchmark was run.
+
+| Check | Result |
+| --- | --- |
+| Default normal without `.env` | All services ready, empty user list, both reader accounts enabled, password grant off for the clinical client. A synthetic administrator signed in through the host PKCE helper. History and Patient search returned 200, unauthenticated search 401. |
+| [Custom normal example](README.md#configuration) | The same checks passed for realm `clinic`, client `portal`, audience `records` and ports 18180, 18765, 3100, 8181 and 8142. A local HTTP client followed the real Keycloak form. Shell ports overrode a temporary login file. An incorrect callback state returned 400. |
+| Default demo without `.env` | Both documented commands succeeded. STOW completed. Alice received 200 for Patient A and MR study A, 403 for both B requests. |
+| Custom demo | The same grants and denials held with the custom ports and realm, `/clinical/r4/` and `/clinical/images/`. Private Docker aliases supplied `identity`, `decisions`, `callback`, `policy-engine`, `records`, `record-reader`, `images` and `image-reader`. Explicit URLs had final slashes. The issuer, audience and authorized client matched. Changing just the expected issuer returned 401 on both servers. Restoring it restored the expected outcomes. |
+| [Clinical path checks](tests/test_deployment.py) | Both demos passed direct read, instance `$meta`, form search, search and history continuations, Bundle entries, repeated QIDO fields, retrieval links, metadata and private route rejection. The alternate demo also rejected old roots and passed create, Location, version read, history, delete, STOW and WADO via the returned URL. |
+| Validation and isolation | Standalone container checks rejected invalid ABAC and HAPI ports, a non-HTTP SAPL endpoint, conflicting FHIR and DICOMweb roots and a missing required clinical client. Host login rejected conflicting ports and malformed settings. [Compose checks](tests/check_modes.py) resolved identical test configurations with and without custom deployment settings. |
+
+**All 139 tests passed** with `docker compose -p hc-routing-71de-tests -f compose.test.yaml run --rm --build tests`. The 12 TypeScript and 127 Python results contained each original test exactly once plus four new tests in each language. Python took 263.267 seconds after checking 22 FHIR versions and five instances. The suite published no ports. Python syntax, documentation links and `git diff --check` passed. Policies, attribute mappings and the dependency lockfile matched the baseline.
+
+### Size and boundaries
+
+Physical lines including blanks and comments, from `fae9473` to the working tree. Counts exclude Markdown and the generated npm lockfile. Tests include `compose.test.yaml`. The demo count includes its Dockerfile.
+
+| Component | Before | After |
+| --- | ---: | ---: |
+| ABAC TypeScript | 480 | 554 |
+| HAPI Java | 1,889 | 1,947 |
+| Orthanc Python and C | 488 | 520 |
+| Setup, shared Python settings and login | 164 | 240 |
+| SAPL policies | 79 | 79 |
+| Demo | 320 | 327 |
+| Tests and support | 2,833 | 3,059 |
+| Other configuration and builds | 408 | 488 |
+| **Total** | **6,661** | **7,214** |
+
+The integrations can address a separate ABAC process and advertise independent routes. Verification used the bundled versions on private Docker networks over HTTP. Remote installations, HTTPS transport and proxy rewriting were not exercised. The HAPI servlet registration depends on the pinned starter. Orthanc still needs the Python and native plugins, its local callback and the same-process C hook. Fixed image paths for secrets, mappings and persistent data remain container mount contracts. Neither integration is packaged for drop-in installation.
+
 ## Host login utility
 
 The login utility moved from Docker Compose to [tools/login.py](tools/login.py). It runs on the host with Python 3.9 or later and uses only the standard library. Applications and OAuth-compatible clients can sign in directly with Keycloak using the registered redirect URI and S256 PKCE.

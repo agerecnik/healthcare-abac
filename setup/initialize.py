@@ -4,7 +4,18 @@ import os
 import secrets
 from pathlib import Path
 
-realm_file = Path("/import/healthcare-realm.json")
+from deployment import identifier, login_redirect, realm_url
+
+realm_name = identifier("KEYCLOAK_REALM")
+public_realm = realm_url("KEYCLOAK_PUBLIC_URL")
+client_id = identifier("CLINICAL_CLIENT_ID")
+clinical_audience = identifier("CLINICAL_AUDIENCE")
+if realm_name == "master":
+    raise ValueError("KEYCLOAK_REALM cannot be the administration realm")
+if client_id in ("hapi-reader", "orthanc-reader", "automation", "account", "admin-cli", "realm-management",
+                 "account-console", "broker", "security-admin-console"):
+    raise ValueError("CLINICAL_CLIENT_ID conflicts with an existing client")
+realm_file = Path(f"/import/{realm_name}-realm.json")
 ready = Path("/import/ready")
 
 
@@ -25,10 +36,10 @@ def audience(name):
 
 def clinical_client(redirect):
     return {
-        "clientId": "clinical", "publicClient": True,
+        "clientId": client_id, "publicClient": True,
         "standardFlowEnabled": True, "directAccessGrantsEnabled": False,
         "redirectUris": [redirect], "attributes": {"pkce.code.challenge.method": "S256"},
-        "protocolMappers": [audience("healthcare")]
+        "protocolMappers": [audience(clinical_audience)]
     }
 
 
@@ -46,7 +57,7 @@ def create_realm(clients, users):
         })
     save("/abac/keys.json", keys)
     save(realm_file, {
-        "realm": "healthcare", "enabled": True, "sslRequired": "none",
+        "realm": realm_name, "enabled": True, "sslRequired": "none",
         "accessTokenLifespan": 900, "registrationAllowed": False,
         "roles": {"realm": [{"name": role} for role in ("admin", "clinician", "nurse")]},
         "users": users, "clients": clients
@@ -55,6 +66,10 @@ def create_realm(clients, users):
 
 
 def prepare_volumes(mode):
+    if "CLINICAL_CLIENTS" in os.environ:
+        allowed = os.environ["CLINICAL_CLIENTS"].split(",")
+        if client_id not in allowed or mode != "normal" and "automation" not in allowed:
+            raise ValueError("CLINICAL_CLIENTS must include CLINICAL_CLIENT_ID and, in demo and test, automation")
     if not ready.exists():
         for folder in ("/import", "/identity", "/fhir-data", "/abac", "/hapi", "/orthanc"):
             if any(Path(folder).iterdir()):
@@ -65,6 +80,8 @@ def prepare_volumes(mode):
 
     if ready.read_text() != mode:
         raise RuntimeError("Storage belongs to another deployment mode")
+    if not realm_file.is_file():
+        raise RuntimeError("KEYCLOAK_REALM does not match the initialized realm. Use a separate project.")
     keys = json.loads(Path("/abac/keys.json").read_text())
     realm = json.loads(realm_file.read_text())
     clients = {client["clientId"]: client for client in realm["clients"]}
@@ -77,8 +94,8 @@ def prepare_volumes(mode):
 
 
 if __name__ == "__main__":
+    redirect = login_redirect()
     if prepare_volumes("normal"):
-        redirect = f"http://127.0.0.1:{os.environ['LOGIN_PORT']}/"
         create_realm([clinical_client(redirect)], [])
         password = Path("/identity/bootstrap-password")
         password.write_text(new_secret() + "\n")

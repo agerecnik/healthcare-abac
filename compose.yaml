@@ -4,11 +4,11 @@ services:
   setup:
     extends: {file: compose.base.yaml, service: setup}
     environment:
-      LOGIN_PORT: ${LOGIN_PORT:-8765}
+      LOGIN_PORT: ${LOGIN_PORT-8765}
 
   keycloak:
     extends: {file: compose.base.yaml, service: keycloak}
-    ports: ["127.0.0.1:${KEYCLOAK_PORT:-8180}:8080"]
+    ports: ["127.0.0.1:${KEYCLOAK_PORT-8180}:8080"]
     entrypoint:
       - bash
       - -ec

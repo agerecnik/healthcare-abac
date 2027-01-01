@@ -6,7 +6,7 @@ from support import ClinicalTest, temporary_policy
 
 class Policies(ClinicalTest):
     def decision(self, roles, action, resource):
-        status, body, _ = request("sapl:8080", "/api/pdp/decide-once", method="POST", body={
+        status, body, _ = request("http://sapl:8080", "/api/pdp/decide-once", method="POST", body={
             "subject": {"roles": roles, "claims": {}}, "action": action,
             "resource": resource, "environment": {}
         })

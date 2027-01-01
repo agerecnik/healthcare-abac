@@ -12,6 +12,11 @@ services:
     command: setup_tests.py
     environment:
       KEYCLOAK_PORT: 8180
+      KEYCLOAK_PUBLIC_URL: &public http://localhost:8180
+      KEYCLOAK_REALM: healthcare
+      CLINICAL_CLIENT_ID: clinical
+      CLINICAL_CLIENTS: &clients clinical,automation,short-lived
+      CLINICAL_AUDIENCE: healthcare
     volumes:
       - client-data:/client-data
       - ./policies:/samples:ro
@@ -21,7 +26,7 @@ services:
   keycloak:
     extends: {file: compose.base.yaml, service: keycloak}
     environment:
-      KC_HOSTNAME: http://localhost:8180
+      KC_HOSTNAME: *public
 
   sapl:
     extends: {file: compose.base.yaml, service: sapl}
@@ -45,6 +50,8 @@ services:
       test: ["CMD", "/private/busybox", "sh", "/health.sh", "hapi", "java", "-cp", "/app/extra-classes", "healthcare.Health"]
     environment:
       ABAC_URL: http://faults:3000
+      SERVER_PORT: 8080
+      FHIR_BASE_PATH: /fhir
       HAPI_FHIR_CUSTOMINTERCEPTORCLASSES: healthcare.FhirProviders,healthcare.BatchRetry,healthcare.LockChecks
 
   orthanc:
@@ -55,16 +62,28 @@ services:
       - faults:/faults
       - ./tests/health.sh:/health.sh:ro
     healthcheck:
-      test: ["CMD", "sh", "/health.sh", "orthanc", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8042/health')"]
+      test: ["CMD", "sh", "/health.sh", "orthanc", "python3", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['ORTHANC_PORT'] + '/health')"]
     environment:
-      ABAC_HOST: faults:3000
+      ABAC_URL: http://faults:3000
+      ORTHANC_PORT: 8042
+      ORTHANC_URL: &orthanc http://orthanc:8042
+      DICOMWEB_BASE_PATH: /dicom-web
 
   abac:
     extends: {file: compose.base.yaml, service: abac}
     environment:
-      KEYCLOAK_PORT: 8180
-      CLINICAL_CLIENTS: clinical,automation,short-lived
+      KEYCLOAK_PUBLIC_URL: *public
+      KEYCLOAK_INTERNAL_URL: &internal http://keycloak:8080
+      KEYCLOAK_ISSUER: http://localhost:8180/realms/healthcare
+      KEYCLOAK_REALM: healthcare
+      CLINICAL_AUDIENCE: healthcare
+      CLINICAL_CLIENTS: *clients
       EXTRA_CLAIMS: testIdentity
+      ABAC_PORT: 3000
+      ABAC_URL: http://abac:3000
+      ABAC_CALLBACK_URL: http://abac:3000
+      HAPI_URL: &hapi http://hapi:8080
+      ORTHANC_URL: *orthanc
       SAPL_URL: http://faults:3000/sapl
       FHIR_READER_URL: http://faults:3000/fhir
       DICOM_READER_URL: http://faults:3000/dicom
@@ -91,6 +110,15 @@ services:
     command: run.py
     environment:
       PYTHONPATH: /orthanc/src
+      KEYCLOAK_INTERNAL_URL: *internal
+      KEYCLOAK_PUBLIC_URL: *public
+      KEYCLOAK_REALM: healthcare
+      CLINICAL_CLIENT_ID: clinical
+      CLINICAL_AUDIENCE: healthcare
+      HAPI_URL: *hapi
+      ORTHANC_URL: *orthanc
+      FHIR_BASE_PATH: /fhir
+      DICOMWEB_BASE_PATH: /dicom-web
     depends_on:
       unit: {condition: service_completed_successfully}
       abac: {condition: service_healthy}

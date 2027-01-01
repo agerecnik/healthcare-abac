@@ -1,11 +1,9 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { UnauthorizedException } from '@nestjs/common';
-import { config, keys, Server, Subject } from './config.js';
+import { config, deployment, keys, Server, Subject } from './config.js';
 import { postForJson } from './http.js';
 
-const oidc = 'http://keycloak:8080/realms/healthcare/protocol/openid-connect/';
-const issuer = `http://localhost:${process.env.KEYCLOAK_PORT ?? '8180'}/realms/healthcare`;
-const clinicalClients = (process.env.CLINICAL_CLIENTS ?? 'clinical').split(',');
+const { oidc, issuer, clinicalClients } = deployment;
 const signingKeys = createRemoteJWKSet(new URL(oidc + 'certs'), { timeoutDuration: 2500 });
 
 export async function authenticate(header: string, reader?: Server): Promise<Subject> {
@@ -14,7 +12,7 @@ export async function authenticate(header: string, reader?: Server): Promise<Sub
       throw new Error();
     }
     const { payload } = await jwtVerify(header.slice(7), signingKeys, {
-      issuer, audience: reader ? reader + '-reader' : 'healthcare',
+      issuer, audience: reader ? reader + '-reader' : deployment.audience,
       algorithms: ['RS256'], requiredClaims: ['sub', 'iat', 'exp'], maxTokenAge: '15m'
     });
     const clients = reader ? [reader + '-reader'] : clinicalClients;

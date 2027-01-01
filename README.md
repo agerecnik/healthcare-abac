@@ -35,7 +35,7 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-Setup generates deployment-specific credentials, configures storage and writes the initial `healthcare` realm. Keycloak imports it on first start. The ABAC health check includes a real SAPL decision. No demo files, test files, client password grant or preloaded clinical records are required.
+Setup generates credentials, configures storage and writes the initial `healthcare` realm. Keycloak imports it on first start. The ABAC health check includes a real SAPL decision. No `.env`, demo files, test files, client password grant or preloaded clinical records are required. See [configuration](#configuration) before changing addresses or identity settings. Examples below use the defaults.
 
 ## Establish Keycloak administration
 
@@ -148,9 +148,72 @@ docker compose -p healthcare-abac-demo -f compose.demo.yaml down
 docker compose -p healthcare-abac-tests -f compose.test.yaml run --rm --build tests
 ```
 
-Expect `ABAC unit suite passed` and a final Python `OK` for 131 tests in total. The runner checks the exact starting FHIR history and SOP Instance UIDs. It uses its own Keycloak, writable policy copy, test identities and failure simulator. HAPI and Orthanc use temporary storage. Run one suite at a time. Repeat the command after interruption.
+Expect `ABAC unit suite passed` and a final Python `OK` for 139 tests in total, including the original 131. The runner checks the exact starting FHIR history and SOP Instance UIDs. It uses its own Keycloak, writable policy copy, test identities and failure simulator. HAPI and Orthanc use temporary storage. Run one suite at a time. Repeat the command after interruption.
 
 An optional host check, `python tests/check_modes.py`, uses Python 3 and Compose to check storage separation, build targets and published ports without starting services.
+
+## Configuration
+
+The defaults work without a file. To override them, copy [.env.example](.env.example) to `.env` beside `compose.yaml` or set environment variables. The shell takes precedence. Use literal `NAME=value` lines for settings read by [tools/login.py](tools/login.py). The utility uses the repository file and [shared Python settings](setup/deployment.py), without Compose interpolation. Tests pin their own addresses, clients and ports.
+
+For example, put the following in `.env` before the first normal startup and use the same commands as above.
+
+```dotenv
+KEYCLOAK_PORT=18180
+LOGIN_PORT=18765
+KEYCLOAK_REALM=clinic
+CLINICAL_CLIENT_ID=portal
+CLINICAL_AUDIENCE=records
+ABAC_PORT=3100
+HAPI_PORT=8181
+FHIR_BASE_PATH=/clinical/r4
+ORTHANC_PORT=8142
+DICOMWEB_BASE_PATH=/clinical/images
+```
+
+The browser uses `http://localhost:18180` and the expected issuer is `http://localhost:18180/realms/clinic`. Use `http://hapi:8181/clinical/r4/Patient` and `http://orthanc:8142/clinical/images/studies` in the curl examples. ABAC listens privately on 3100. Both clinical servers and SAPL reach it at `http://abac:3100`.
+
+### Keycloak and login
+
+| Variable | Purpose | Default | Used by | Example override |
+| --- | --- | --- | --- | --- |
+| `KEYCLOAK_PORT` | Host loopback port, forwarded to container 8080 | `8180` | Compose, setup, login | `18180` |
+| `KEYCLOAK_PUBLIC_URL` | Browser-facing server base | `http://localhost:<KEYCLOAK_PORT>` | Keycloak hostname, setup, ABAC, login | `https://login.example.org` |
+| `KEYCLOAK_INTERNAL_URL` | Server base for keys and token exchange inside the network | `http://keycloak:8080` | ABAC, demo | `https://identity.example.org/id` |
+| `KEYCLOAK_REALM` | Application realm | `healthcare` | Setup, ABAC, login, demo | `clinic` |
+| `KEYCLOAK_ISSUER` | Exact JWT issuer, including realm | `<public>/realms/<realm>` | ABAC | `https://login.example.org/realms/clinic` |
+| `CLINICAL_CLIENT_ID` | Public S256 PKCE client | `clinical` | Setup, login, ABAC allowlist | `portal` |
+| `CLINICAL_AUDIENCE` | Audience mapped into and required on clinical tokens | `healthcare` | Setup, ABAC | `records` |
+| `CLINICAL_CLIENTS` | Full allowed `azp` list, comma-separated | PKCE client, plus `automation` in demo | Setup, ABAC | `clinical,desktop` |
+| `EXTRA_CLAIMS` | Additional verified claims to pass to SAPL | None | ABAC | `department,site` |
+| `LOGIN_PORT` | Temporary host redirect at `http://127.0.0.1:<port>/` | `8765` | Normal setup, login | `18765` |
+
+Use Keycloak server bases **without** `/realms`. The clients append the realm and standard OpenID Connect routes. Changing only `KEYCLOAK_PORT` updates the default public URL, issuer and login URL together. Override the issuer only when the token's actual `iss` differs from the derived URL. A different public hostname must already route to Keycloak. Changing a URL does not provision a proxy, DNS name or external realm.
+
+Choose the realm before first start. This setup rejects a different realm on initialized storage. Use a separate project for a new realm. [Keycloak skips existing realms on import](https://www.keycloak.org/server/importExport). Update an existing realm's client ID, audience mappers and valid redirect URIs in Keycloak when changing those settings. Register the exact loopback redirect for normal mode or `<public>/realms/<realm>/account/` for demo. Keep the PKCE client in any explicit allowlist and include `automation` for demo uploads. Additional clients need their own registration and clinical audience. The two service accounts retain separate client IDs, audiences and secrets. Practitioner identifier systems in [attributes.json](config/attributes.json) remain clinical mappings independent of the realm name.
+
+### Private services
+
+| Variable | Purpose | Default | Used by | Example override |
+| --- | --- | --- | --- | --- |
+| `ABAC_PORT` | Local HTTP listener and health check | `3000` | ABAC | `3100` |
+| `ABAC_URL` | Base for authentication and authorization | `http://abac:<ABAC_PORT>` | HAPI, Orthanc, ABAC | `https://access.example.org/abac` |
+| `ABAC_CALLBACK_URL` | Base reachable by SAPL for per-decision attributes | `ABAC_URL` | ABAC | `http://callback:3100` |
+| `SAPL_URL` | Full decision endpoint | `http://sapl:8080/api/pdp/decide-once` | ABAC | `https://policy.example.org/api/pdp/decide-once` |
+| `HAPI_PORT` | Spring `SERVER_PORT` and health check | `8080` | HAPI | `8181` |
+| `HAPI_URL` | Server base before the FHIR route | `http://hapi:<HAPI_PORT>` | ABAC, demo | `http://records:8181` |
+| `FHIR_BASE_PATH` | HAPI servlet mapping | `/fhir` | HAPI, demo | `/clinical/r4` |
+| `FHIR_READER_URL` | Full private FHIR reader endpoint | `<HAPI_URL>/attributes` | ABAC | `http://record-reader:8181/attributes` |
+| `ORTHANC_PORT` | Orthanc HTTP listener, loopback and health check | `8042` | Orthanc | `8142` |
+| `ORTHANC_URL` | Origin for DICOMweb links and server access | `http://orthanc:<ORTHANC_PORT>` | Orthanc, ABAC, demo | `http://images:8142` |
+| `DICOMWEB_BASE_PATH` | Authorized public DICOMweb route | `/dicom-web` | Orthanc, demo | `/clinical/images` |
+| `DICOM_READER_URL` | Full private DICOM reader endpoint | `<ORTHANC_URL>/attributes` | ABAC | `http://image-reader:8142/attributes` |
+
+The host sees only Keycloak. Listener ports are private container ports. Changing one updates the corresponding default Docker address, reader URL and health check. An explicit URL changes the destination, independently of the listener. Keep private routes on trusted networks. SAPL must reach the same ABAC process that created the callback. HAPI constructs links from the request and its servlet mapping. Orthanc uses its configured origin and public root for links. Its native `/native/` route requires an internal key and uses local HTTP.
+
+Use distinct Keycloak and login ports in the range 1–65535. Realm, client and audience names start with a letter or digit and may also contain dots, underscores and hyphens. Use absolute HTTP(S) URLs without credentials, query strings, fragments or dot segments. One final slash is optional. `ORTHANC_URL` takes only an origin. Clinical paths start with `/` and use letters, digits, underscores or hyphens in each segment. Avoid reserved routes such as `/health`, `/attributes` and native Orthanc APIs. Leave optional overrides unset instead of assigning empty values. Configuration errors identify the setting in the affected service's startup logs.
+
+Outbound clients use their standard TLS trust stores for HTTPS. The bundled listeners use HTTP and development Keycloak. There is no certificate provisioning or TLS termination here. Use trusted certificates and arrange routing separately. The host OAuth redirect and private Orthanc loopback stay on HTTP. The tested deployments used HTTP.
 
 ## Configure authorization policies
 
@@ -203,16 +266,7 @@ Use the command for your mode. Ordinary `down` preserves named volumes. Start ag
 
 **Keep an earlier demo.** The previous default was a demo. Stop it using its old checkout and project name, without `-v`. The new default uses project `healthcare-abac-normal` and separate volume names. To reopen the old demo, find its original project name from `docker volume ls` (the prefix before `_client-data`). Substitute it for `healthcare-abac-demo` in **both** demo commands and when stopping. The demo retains the previous volume keys and initialization markers. Use the same Keycloak port for that project. No data migration or reset is required.
 
-**Ports.** Normal and demo publish only Keycloak, at `127.0.0.1:8180` by default. Use different ports to run both at once. Tests always use the original internal issuer and publish nothing.
-
-Choose ports before first start. Compose and the login utility read the repository's `.env` file. Environment variables take precedence. Use the same values for startup and login.
-
-| Variable | Default URL | Example override |
-| --- | --- | --- |
-| `KEYCLOAK_PORT` | `http://localhost:8180` | `KEYCLOAK_PORT=18180` changes the Keycloak hostname and ABAC issuer. Use the new port in browser URLs too. |
-| `LOGIN_PORT` | `http://127.0.0.1:8765/` | `LOGIN_PORT=8766` changes the normal mode callback and the redirect URI that setup registers. |
-
-[Keycloak skips an existing realm on startup](https://www.keycloak.org/server/importExport). If changing a registered redirect later, update **healthcare → Clients → clinical → Valid redirect URIs** to the exact new URL (`http://127.0.0.1:8766/` in normal mode or the demo account console URL for its Keycloak port).
+**Ports.** Normal and demo publish only Keycloak, at `127.0.0.1:8180` by default. Use different [host ports](#configuration) to run both at once. Tests publish nothing.
 
 **Startup issues.** Check free memory, port conflicts and the affected project's logs. The setup job exits after initialization. Missing or inconsistent credentials stop startup. Restore a matching set of volumes if storage is incomplete. A failed demo upload leaves the archive marker unset. After fixing the cause, start the demo again. Existing identical instances are safe to resubmit.
 

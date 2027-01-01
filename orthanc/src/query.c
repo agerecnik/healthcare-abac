@@ -9,7 +9,8 @@ static int32_t collect(OrthancPluginHttpMethod method, const char *uri, const ch
                        uint32_t headers, const char *const *names, const char *const *values,
                        uint32_t count, const char *const *keys, const char *const *args) {
     fields[0] = 0;
-    if (method != OrthancPluginHttpMethod_Get || strncmp(uri, "/dicom-web/", 11) != 0) {
+    // Only the authorized QIDO callback consumes the fields. It owns the route.
+    if (method != OrthancPluginHttpMethod_Get) {
         return 1;
     }
     size_t used = 0;

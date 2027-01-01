@@ -37,7 +37,6 @@ class Authorization {
     private static final HttpClient client = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(2)).build();
-    private static final String base = System.getenv().getOrDefault("ABAC_URL", "http://abac:3000");
 
     static {
         try {
@@ -49,14 +48,16 @@ class Authorization {
     }
 
     final String token;
+    private final URI abac;
     private final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
     private int remainingDecisions = 1500;
     JsonNode pendingTypes;
 
-    Authorization(String token, boolean reader) {
+    Authorization(URI abac, String token, boolean reader) {
         if (token == null || !token.startsWith("Bearer ")) {
             throw new Refused(401);
         }
+        this.abac = abac;
         this.token = token;
         var reply = call("authenticate", json.createObjectNode().put("reader", reader));
         if (!reply.path("authenticated").isBoolean() || !reply.path("authenticated").booleanValue()) {
@@ -71,7 +72,7 @@ class Authorization {
         }
         var id = UUID.randomUUID().toString();
         body.put("requestId", id);
-        var request = HttpRequest.newBuilder(URI.create(base + "/v1/" + endpoint))
+        var request = HttpRequest.newBuilder(abac.resolve("v1/" + endpoint))
                 .header("Authorization", token)
                 .header("X-Server", "hapi")
                 .header("X-Server-Key", key)

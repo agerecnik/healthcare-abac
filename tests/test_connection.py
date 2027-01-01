@@ -36,7 +36,7 @@ class Connection(unittest.TestCase):
         keys = json.loads(Path("/client-data/test.json").read_text())
         for server, key, action in [("unknown", "bad", "fhir.read"), ("orthanc", keys["hapi"], "dicom.query"),
                                     ("hapi", keys["hapi"], "dicom.query")]:
-            status, _, _ = request("abac:3000", "/v1/authorize", token("admin"), "POST", {
+            status, _, _ = request("http://abac:3000", "/v1/authorize", token("admin"), "POST", {
                 "requestId": str(uuid.uuid4()), "action": action, "resource": {"resourceType": "Patient"}
             }, {"X-Server": server, "X-Server-Key": key})
             self.assertIn(status, (400, 401))

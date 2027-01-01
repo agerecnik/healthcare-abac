@@ -15,6 +15,9 @@ from authorization import Refused, authenticate, permitted
 from responses import read_body
 import store
 
+settings = json.loads(orthanc.GetConfiguration())
+public_root = settings["DicomWeb"]["PublicRoot"].rstrip("/")
+native_root = settings["DicomWeb"]["Root"].rstrip("/")
 native_key = secrets.token_urlsafe(32)
 query_fields = ctypes.CDLL("/plugin/query.so").includeFields
 query_fields.restype = ctypes.c_char_p
@@ -36,27 +39,27 @@ def incoming(uri, **request):
     headers = request["headers"]
     if any(key in headers for key in ("range", "x-http-method-override", "x-method-override", "x-http-method")):
         return False
-    if uri.startswith("/native/"):
+    if uri.startswith(native_root + "/"):
         if headers.get("x-native-key") != native_key:
             return False
         if store.upload is not None:
             store.upload.worker = threading.get_ident()
         return True
-    return uri in ("/health", "/attributes") or uri.startswith("/dicom-web/")
+    return uri in ("/health", "/attributes") or uri.startswith(public_root + "/")
 
 
 def native(path, accept, deadline, method="GET", body=None, content_type=None):
     # Only the installed DICOMweb plugin parses multipart data. Its callbacks
     # use a private loopback route that never accepts client credentials.
-    headers = {"Host": "orthanc:8042", "Accept": accept, "X-Native-Key": native_key}
+    headers = {"Accept": accept, "X-Native-Key": native_key}
     if content_type:
         headers["Content-Type"] = content_type
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise Refused(503)
-    connection = http.client.HTTPConnection("127.0.0.1", 8042, timeout=remaining)
+    connection = http.client.HTTPConnection("127.0.0.1", settings["HttpPort"], timeout=remaining)
     try:
-        connection.request(method, "/native" + path, body=body, headers=headers)
+        connection.request(method, native_root + path, body=body, headers=headers)
         response = connection.getresponse()
         data = read_body(response)
         if time.monotonic() >= deadline or response.status == 206:
@@ -181,7 +184,7 @@ def handle(output, uri, **request):
             if not store.lock.acquire(timeout=15):
                 raise Refused(503)
             try:
-                clinical(output, uri.removeprefix("/dicom-web"), token, request, deadline)
+                clinical(output, uri.removeprefix(public_root), token, request, deadline)
             finally:
                 store.lock.release()
         finally:
@@ -197,4 +200,4 @@ orthanc.RegisterReceivedInstanceCallback(store.received)
 orthanc.RegisterIncomingHttpRequestFilter(incoming)
 orthanc.RegisterRestCallback("/health", handle)
 orthanc.RegisterRestCallback("/attributes", handle)
-orthanc.RegisterRestCallback("/dicom-web/(.*)", handle)
+orthanc.RegisterRestCallback(public_root + "/(.*)", handle)

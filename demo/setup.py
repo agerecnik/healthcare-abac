@@ -1,10 +1,10 @@
 """Extend the application realm with synthetic users and fixed FHIR identifiers."""
-import os
 import uuid
 from pathlib import Path
 
 from fixtures import resources
-from initialize import audience, clinical_client, create_realm, new_secret, prepare_volumes, ready, save
+from initialize import (audience, clinical_audience, clinical_client, create_realm, new_secret,
+                        prepare_volumes, public_realm, ready, save)
 
 demo_accounts = {
     "admin": ["admin"], "alice": ["clinician"], "bob": ["clinician"],
@@ -17,12 +17,12 @@ def automation_client(name):
     return {
         "clientId": name, "publicClient": True,
         "standardFlowEnabled": False, "directAccessGrantsEnabled": True,
-        "attributes": {}, "protocolMappers": [audience("healthcare")]
+        "attributes": {}, "protocolMappers": [audience(clinical_audience)]
     }
 
 
 def demo_clients():
-    redirect = f"http://localhost:{os.environ['KEYCLOAK_PORT']}/realms/healthcare/account/"
+    redirect = public_realm + "/account/"
     return [clinical_client(redirect), automation_client("automation")]
 
 

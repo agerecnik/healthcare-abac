@@ -5,9 +5,11 @@ import time
 import uuid
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
 KEY = Path("/private/key").read_text()
-ABAC = os.getenv("ABAC_HOST", "abac:3000")
+ABAC = urlsplit(os.environ["ABAC_URL"])
+Connection = http.client.HTTPSConnection if ABAC.scheme == "https" else http.client.HTTPConnection
 
 
 class Refused(Exception):
@@ -23,9 +25,9 @@ def call(endpoint, token, body, deadline=None):
     remaining = 10 if deadline is None else min(10, deadline - time.monotonic())
     if remaining <= 0:
         raise Refused(503)
-    connection = http.client.HTTPConnection(ABAC, timeout=remaining)
+    connection = Connection(ABAC.netloc, timeout=remaining)
     try:
-        connection.request("POST", "/v1/" + endpoint, json.dumps(body), {
+        connection.request("POST", ABAC.path + "/v1/" + endpoint, json.dumps(body), {
             "Content-Type": "application/json", "Authorization": token,
             "X-Server": "orthanc", "X-Server-Key": KEY
         })

@@ -61,7 +61,7 @@ public class AuthorizedPages {
     }
 
     static void checkRoute(RequestDetails request, HttpServletRequest http) {
-        String path = http.getRequestURI();
+        String path = FhirRequestFilter.clinicalPath(http);
         boolean get = http.getMethod().equals("GET");
         String type = request.getResourceName();
         var operation = request.getRestOperationType();
@@ -69,15 +69,15 @@ public class AuthorizedPages {
             var params = request.getParameters();
             var keys = new HashSet<>(params.keySet());
             keys.remove("_pretty");
-            if (!get || !(path.equals("/fhir") || path.equals("/fhir/"))
+            if (!get || !(path.isEmpty() || path.equals("/"))
                     || !keys.equals(Set.of("_getpages", "_pageId", "_bundletype"))
                     || params.values().stream().anyMatch(values -> values.length != 1)
                     || params.containsKey("_pretty") && !"true".equals(params.get("_pretty")[0])) {
                 throw new Refused(403);
             }
         } else if (operation == SEARCH_TYPE) {
-            if (!(get && path.equals("/fhir/" + type)
-                    || http.getMethod().equals("POST") && path.equals("/fhir/" + type + "/_search"))) {
+            if (!(get && path.equals("/" + type)
+                    || http.getMethod().equals("POST") && path.equals("/" + type + "/_search"))) {
                 throw new Refused(403);
             }
         } else {
@@ -89,7 +89,7 @@ public class AuthorizedPages {
                 }
                 scope += "/" + id;
             }
-            if (!get || !path.equals("/fhir" + scope + "/_history")) {
+            if (!get || !path.equals(scope + "/_history")) {
                 throw new Refused(403);
             }
         }

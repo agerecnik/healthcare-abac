@@ -2,6 +2,7 @@ import copy
 import http.client
 import json
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from urllib.parse import urlsplit
 
 from client import FHIR, fhir
 from fhir_helpers import bundle, entry, etag, remove_team_member, statuses
@@ -74,7 +75,7 @@ class ClinicalConcurrency(ClinicalTest):
     def test_read_capacity_recovers_after_failure_and_disconnect(self):
         with fault("teams"):
             self.status(503, fhir(self.nancy, "/Patient/a"))
-        connection = http.client.HTTPConnection(FHIR, timeout=5)
+        connection = http.client.HTTPConnection(urlsplit(FHIR).netloc, timeout=5)
         with hold_decisions("fhir.read", 1) as arrived:
             try:
                 connection.request("GET", "/fhir/Patient/a", headers={"Authorization": "Bearer " + self.nancy})

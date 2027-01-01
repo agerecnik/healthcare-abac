@@ -19,7 +19,6 @@
   "DicomWeb": {
     "Enable": true,
     "Root": "/native/",
-    "PublicRoot": "/dicom-web/",
     "EnableWado": false,
     "StudiesMetadata": "Full",
     "SeriesMetadata": "Full"

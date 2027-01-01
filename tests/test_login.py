@@ -21,7 +21,7 @@ class Login(unittest.TestCase):
             "client_id": "clinical", "response_type": "code", "scope": "openid", "redirect_uri": redirect,
             "code_challenge_method": "S256", "code_challenge": base64.urlsafe_b64encode(digest).decode().rstrip("=")
         })
-        status, data, headers = request("keycloak:8080", "/realms/healthcare/protocol/openid-connect/auth?" + query)
+        status, data, headers = request("http://keycloak:8080", "/realms/healthcare/protocol/openid-connect/auth?" + query)
         self.assertEqual(status, 200)
         action = html.unescape(re.search(r'<form[^>]+action="([^"]+)"', data.decode())[1])
         address = urlsplit(action)
@@ -30,7 +30,7 @@ class Login(unittest.TestCase):
         for header in headers.get_all("Set-Cookie"):
             cookies.load(header)
         credentials = json.loads(Path("/client-data/users.json").read_text())
-        status, _, headers = request("keycloak:8080", address.path + "?" + address.query, method="POST",
+        status, _, headers = request("http://keycloak:8080", address.path + "?" + address.query, method="POST",
             body=urlencode({"username": "human", "password": credentials["human"]}),
             headers={"Cookie": cookies.output(header="", sep=";").strip(),
                      "Content-Type": "application/x-www-form-urlencoded"})

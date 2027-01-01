@@ -7,6 +7,13 @@ x-ready: &ready
 services:
   setup:
     build: ./setup
+    environment:
+      KEYCLOAK_PORT: ${KEYCLOAK_PORT-8180}
+      KEYCLOAK_PUBLIC_URL: &public ${KEYCLOAK_PUBLIC_URL-http://localhost:${KEYCLOAK_PORT-8180}}
+      KEYCLOAK_REALM: &realm ${KEYCLOAK_REALM-healthcare}
+      CLINICAL_CLIENT_ID: ${CLINICAL_CLIENT_ID-clinical}
+      CLINICAL_CLIENTS:
+      CLINICAL_AUDIENCE: &audience ${CLINICAL_AUDIENCE-healthcare}
     volumes:
       - realm:/import
       - hapi-config:/hapi
@@ -23,7 +30,7 @@ services:
       JAVA_OPTS_KC_HEAP: -Xms64m -Xmx320m
       JAVA_OPTS_APPEND: -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=96m
       KC_LOG_LEVEL: error
-      KC_HOSTNAME: http://localhost:${KEYCLOAK_PORT:-8180}
+      KC_HOSTNAME: *public
     depends_on:
       setup: {condition: service_completed_successfully}
     volumes:
@@ -50,7 +57,21 @@ services:
   abac:
     build: ./abac-service
     environment:
-      KEYCLOAK_PORT: ${KEYCLOAK_PORT:-8180}
+      KEYCLOAK_PUBLIC_URL: *public
+      KEYCLOAK_INTERNAL_URL: &internal ${KEYCLOAK_INTERNAL_URL-http://keycloak:8080}
+      KEYCLOAK_REALM: *realm
+      KEYCLOAK_ISSUER:
+      CLINICAL_AUDIENCE: *audience
+      CLINICAL_CLIENTS: ${CLINICAL_CLIENTS-${CLINICAL_CLIENT_ID-clinical}}
+      EXTRA_CLAIMS:
+      ABAC_PORT: ${ABAC_PORT-3000}
+      ABAC_URL: &abac ${ABAC_URL-http://abac:${ABAC_PORT-3000}}
+      ABAC_CALLBACK_URL:
+      SAPL_URL: ${SAPL_URL-http://sapl:8080/api/pdp/decide-once}
+      HAPI_URL: &hapi ${HAPI_URL-http://hapi:${HAPI_PORT-8080}}
+      ORTHANC_URL: &orthanc ${ORTHANC_URL-http://orthanc:${ORTHANC_PORT-8042}}
+      FHIR_READER_URL:
+      DICOM_READER_URL:
     networks: [default, policy]
     depends_on:
       keycloak: {condition: service_healthy}
@@ -60,11 +81,14 @@ services:
       - ./config:/config:ro
     healthcheck:
       <<: *ready
-      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r=>process.exit(+!r.ok))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + process.env.ABAC_PORT + '/health').then(r=>process.exit(+!r.ok))"]
 
   hapi:
     build: ./hapi
     environment:
+      ABAC_URL: *abac
+      SERVER_PORT: ${HAPI_PORT-8080}
+      FHIR_BASE_PATH: &fhir ${FHIR_BASE_PATH-/fhir}
       JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -Xms96m -Xmx520m -Xss512k -XX:ReservedCodeCacheSize=128m
       SPRING_DATASOURCE_URL: jdbc:h2:file:/data/fhir
       HAPI_FHIR_CUSTOMBEANPACKAGES: healthcare
@@ -85,7 +109,15 @@ services:
       test: ["CMD", "java", "-cp", "/app/extra-classes", "healthcare.Health"]
 
   orthanc:
-    build: ./orthanc
+    build:
+      context: ./orthanc
+      additional_contexts:
+        configuration: ./setup
+    environment:
+      ABAC_URL: *abac
+      ORTHANC_PORT: ${ORTHANC_PORT-8042}
+      ORTHANC_URL: *orthanc
+      DICOMWEB_BASE_PATH: &dicomweb ${DICOMWEB_BASE_PATH-/dicom-web}
     depends_on:
       setup: {condition: service_completed_successfully}
     volumes:
@@ -93,7 +125,22 @@ services:
       - ./config:/config:ro
     healthcheck:
       <<: *ready
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8042/health')"]
+      test: ["CMD", "python3", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['ORTHANC_PORT'] + '/health')"]
+
+  # Only the demo entry point extends this client and its archive seeder.
+  demo:
+    scale: 0
+    build:
+      context: ./demo
+      additional_contexts:
+        initialization: ./setup
+    environment:
+      KEYCLOAK_INTERNAL_URL: *internal
+      KEYCLOAK_REALM: *realm
+      HAPI_URL: *hapi
+      FHIR_BASE_PATH: *fhir
+      ORTHANC_URL: *orthanc
+      DICOMWEB_BASE_PATH: *dicomweb
 
 volumes:
   realm:

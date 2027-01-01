@@ -3,15 +3,21 @@ import json
 import secrets
 from functools import cache
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
-FHIR = "hapi:8080"
-DICOM = "orthanc:8042"
-TOKEN_PATH = "/realms/healthcare/protocol/openid-connect/token"
+from deployment import path, realm_url, url
+
+FHIR = url("HAPI_URL")
+DICOM = url("ORTHANC_URL")
+FHIR_PATH = path("FHIR_BASE_PATH")
+DICOM_PATH = path("DICOMWEB_BASE_PATH")
+KEYCLOAK = realm_url("KEYCLOAK_INTERNAL_URL")
 
 
 def request(server, path, token=None, method="GET", body=None, headers=None):
-    connection = http.client.HTTPConnection(server, timeout=40)
+    address = urlsplit(server)
+    client = http.client.HTTPSConnection if address.scheme == "https" else http.client.HTTPConnection
+    connection = client(address.netloc, timeout=40)
     headers = dict(headers or {})
     if token:
         headers["Authorization"] = "Bearer " + token
@@ -19,7 +25,7 @@ def request(server, path, token=None, method="GET", body=None, headers=None):
         body = json.dumps(body).encode()
         headers.setdefault("Content-Type", "application/fhir+json" if server == FHIR else "application/json")
     try:
-        connection.request(method, path, body=body, headers=headers)
+        connection.request(method, address.path + path, body=body, headers=headers)
         response = connection.getresponse()
         return response.status, response.read(), response.headers
     finally:
@@ -33,7 +39,7 @@ def token(user, client="automation"):
 
 
 def get_token(**params):
-    status, data, _ = request("keycloak:8080", TOKEN_PATH, method="POST", body=urlencode(params),
+    status, data, _ = request(KEYCLOAK, "/protocol/openid-connect/token", method="POST", body=urlencode(params),
                               headers={"Content-Type": "application/x-www-form-urlencoded"})
     if status != 200:
         raise RuntimeError(f"Keycloak returned HTTP {status}")
@@ -43,11 +49,11 @@ def get_token(**params):
 def fhir(user_token, path, method="GET", body=None, **headers):
     if method == "PATCH":
         headers["Content-Type"] = "application/json-patch+json"
-    return request(FHIR, "/fhir" + path, user_token, method, body, headers)
+    return request(FHIR, FHIR_PATH + path, user_token, method, body, headers)
 
 
 def dicomweb(user_token, path, method="GET", body=None, **headers):
-    return request(DICOM, "/dicom-web" + path, user_token, method, body, headers)
+    return request(DICOM, DICOM_PATH + path, user_token, method, body, headers)
 
 
 def stow(user_token, parts, path="/studies"):

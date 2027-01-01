@@ -5,7 +5,7 @@ import { BadRequestException, Body, Controller, Get, Headers, HttpCode, Module, 
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { NestFactory } from '@nestjs/core';
 import { Lookups, PendingWrite, Target } from './attributes.js';
-import { keys, Server } from './config.js';
+import { deployment, keys, Server } from './config.js';
 import { postForJson } from './http.js';
 import { authenticate } from './identity.js';
 import { LookupScopes } from './lookup-scopes.js';
@@ -32,7 +32,7 @@ function caller(headers: Record<string, string>, body: Request): Server {
 }
 
 async function decide(input: unknown) {
-  const result = await postForJson(process.env.SAPL_URL ?? 'http://sapl:8080/api/pdp/decide-once', input, undefined, 7500);
+  const result = await postForJson(deployment.sapl, input, undefined, 7500);
   if (Object.keys(result).length !== 1 || !['PERMIT', 'DENY', 'NOT_APPLICABLE'].includes(result.decision)) {
     throw new Error('Unsupported decision');
   }
@@ -95,7 +95,7 @@ class Authorization {
         unanswered--;
         return value;
       });
-      const environment = { ...body.context, lookup: 'http://abac:3000/attributes/' + id + '/' };
+      const environment = { ...body.context, lookup: deployment.attributeUrl(id) };
       const decision = await decide({ subject, action, resource, environment });
       if (unanswered) {
         throw new Error('Incomplete attribute lookup');
@@ -115,4 +115,4 @@ class App {}
 
 const app = await NestFactory.create<NestExpressApplication>(App, { logger: false, bodyParser: false });
 app.useBodyParser('json', { limit: '256kb' });
-await app.listen(3000, '0.0.0.0');
+await app.listen(deployment.port, '0.0.0.0');

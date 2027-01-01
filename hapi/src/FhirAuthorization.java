@@ -53,7 +53,7 @@ public class FhirAuthorization {
         interaction.activate(request);
         var operation = request.getRestOperationType();
         if (operation == TRANSACTION) {
-            if (!List.of("/fhir", "/fhir/").contains(http.getRequestURI()) || interaction.clientIfMatch != null
+            if (!List.of("", "/").contains(FhirRequestFilter.clinicalPath(http)) || interaction.clientIfMatch != null
                     || !request.getParameters().isEmpty()) {
                 throw new Refused(403);
             }
@@ -134,7 +134,7 @@ public class FhirAuthorization {
             }
             default -> throw new Refused(403);
         };
-        if (!http.getRequestURI().equals("/fhir/" + route)) {
+        if (!FhirRequestFilter.clinicalPath(http).equals("/" + route)) {
             throw new Refused(403);
         }
     }
