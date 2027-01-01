@@ -1,66 +1,58 @@
 # Healthcare ABAC
 
-Healthcare ABAC provides attribute-based access control (ABAC) for applications that use HAPI FHIR for clinical records and Orthanc for medical images. It supports Fast Healthcare Interoperability Resources (FHIR) Release 4 and DICOMweb, the web services for Digital Imaging and Communications in Medicine (DICOM).
+Healthcare ABAC provides attribute-based access control for HAPI FHIR and Orthanc DICOMweb. You can define who can read or change clinical records and who can find, download or upload medical images.
 
-[Architecture](ARCHITECTURE.md)
+For example, a clinician at Hospital A can read a patient record managed by that hospital. To download the patient's magnetic resonance (MR) study, the clinician also needs to be on the patient's care team.
 
-To decide whether a clinician may retrieve an image, Healthcare ABAC can match a DICOM study to a FHIR Patient and check the clinician's current CareTeam membership. Access can also depend on organizational affiliation, resource content and proposed changes.
+[Architecture](ARCHITECTURE.md) · [Example permissions](#example-permissions) · [Run the tests](#run-the-tests)
 
-You configure these rules outside the application using the [Streaming Attribute Policy Language (SAPL)](https://sapl.io/docs/latest/2_0_TheSAPLPolicyLanguage/).
+> **Use synthetic data only.** This setup is for local development. It uses unencrypted HTTP and runs Keycloak in development mode.
 
-## Features
+## Try the demo
 
-- Keycloak authentication for FHIR and DICOMweb clients.
-- Configurable SAPL policies based on roles and clinical relationships.
-- Resource-level access checks and field-level restrictions on FHIR updates.
-- Filtering of search results and authorization of individual FHIR Bundle entries.
-- Authorization of DICOMweb queries, retrievals and uploads.
-
-## Example access policies
-
-The bundled SAPL policies are configurable examples.
-
-| Request | When the example policies permit it |
-| --- | --- |
-| [Clinician reads a Patient](policies/patient-read.sapl) | They have a current clinician affiliation with the patient's managing organization or belong to the patient's active CareTeam. |
-| [Clinician updates a Patient](policies/clinician-update.sapl) | They belong to the patient's active CareTeam. |
-| [Nurse updates a Patient](policies/nurse-update.sapl) | They belong to the patient's active CareTeam, supply the current entity tag in `If-Match` and change only `contact`, `telecom` or both. |
-| [Clinician or nurse reads or creates an Observation](policies/observation.sapl) | They belong to the active CareTeam of the patient referenced by the Observation. |
-| [Clinician retrieves magnetic resonance (MR) images](policies/dicom-retrieve.sapl) | They have a current clinician affiliation, belong to the patient's active CareTeam and request only MR instances. |
-
-## Prerequisites
-
-Use Docker with Linux containers, BuildKit and Docker Compose v2 or later with support for [additional build contexts](https://docs.docker.com/reference/compose-file/build/#additional_contexts) and `up --wait`. The first build downloads images and dependencies. Run commands from the repository root.
-
-Local Python is optional. The [login utility](tools/login.py) below needs Python 3.9 or later and a browser. The demo and tests run entirely in containers.
-
-## Quick start
-
-**Normal mode is the default.** The demo provides synthetic users, records and images without manual configuration.
+You need Docker with Linux containers, BuildKit and Docker Compose v2 or later with support for [additional build contexts](https://docs.docker.com/reference/compose-file/build/#additional_contexts) and `up --wait`. Run the commands from the repository root. The demo and tests run entirely in Docker.
 
 ```sh
 docker compose -f compose.demo.yaml up -d --build --wait
 docker compose -f compose.demo.yaml run --rm --build demo
 ```
 
-The client signs in as Alice, a member of Patient A's CareTeam. Reading Patient A and retrieving MR study A both return `200 OK`. Requests for Patient B and study B return `403 Forbidden`. The client prints each result and exits with a nonzero status on any mismatch.
+The demo creates synthetic users, records and images. It signs in as Alice, a clinician at Hospital A and a member of Patient A's care team. Patient B has a different hospital and care team.
 
-Stop the demo before starting normal mode. Both use port `8180` by default. Each keeps its own data in Docker volumes after shutdown.
+| Request | Patient A | Patient B |
+| --- | --- | --- |
+| Read the patient record | `200 OK` | `403 Forbidden` |
+| Download the MR study | `200 OK` | `403 Forbidden` |
+
+Stop the demo before starting normal mode. Both use port `8180` by default. Each keeps its own data after shutdown.
 
 ```sh
 docker compose -f compose.demo.yaml down
 ```
 
-## Running without demo data
+## Example permissions
 
-On first startup, normal mode has empty clinical stores and no application users.
+You can change the [SAPL policies](policies/) without editing the application code. Only active care team memberships count.
+
+| Role | What the example policies allow |
+| --- | --- |
+| [Administrator](policies/administrator.sapl) (`admin`) | Read, create, update and delete FHIR resources. This role alone grants no DICOMweb access. |
+| Clinician | [Read a Patient](policies/patient-read.sapl) if the clinician works for the patient's managing organization **or** belongs to the patient's care team. [Update the Patient](policies/clinician-update.sapl) only as a team member. |
+| Nurse | [Read a Patient](policies/nurse-patient.sapl) as a member of the patient's care team. [Edit only `contact` and `telecom`](policies/nurse-update.sapl). Send the `ETag` from the last read in the `If-Match` header. The version must still be current. |
+| Clinician or nurse | [Read and create Observations](policies/observation.sapl) as a member of the patient's care team. |
+
+To [find or upload images](policies/dicom-study.sapl), a clinician must have an active clinician role at an organization and belong to the patient's care team. For [downloads and metadata](policies/dicom-retrieve.sapl), every requested instance must also be MR.
+
+## Run without demo data
+
+Normal mode is the default. On first startup, it contains no patient records, images or application users.
 
 ```sh
 docker compose up -d --build --wait
 ```
 
 <details>
-<summary>Set up Keycloak and create your first application user</summary>
+<summary>First startup — create a Keycloak administrator and a separate application user</summary>
 
 Read the temporary administrator password locally and keep it private.
 
@@ -69,13 +61,15 @@ docker compose exec -T keycloak cat /opt/keycloak/data/h2/bootstrap-password
 ```
 
 1. Sign in to the [Keycloak admin console](http://localhost:8180/admin/) as `bootstrap` in the `master` realm.
-2. Under **Users → Create new user**, enter a username, first and last name, and email. Save and set a password under **Credentials**. Under **Role mapping → Assign role**, filter by realm roles and assign `admin`.
-3. Verify that this permanent administrator can manage the `healthcare` realm in a separate browser session. Then remove the [temporary administrator](https://www.keycloak.org/server/bootstrap-admin-recovery) from `master`.
-4. Switch to `healthcare`. Repeat step 2 for a separate application user. In this realm, `admin` grants FHIR access only.
+2. Under **Users → Create new user**, enter a username, first and last name, and email. Save the user and set a password under **Credentials**. Under **Role mapping → Assign role**, filter by realm roles and assign `admin`.
+3. In a separate browser session, verify that this permanent administrator can manage the `healthcare` realm. Then remove the [temporary administrator](https://www.keycloak.org/server/bootstrap-admin-recovery) from `master`.
+4. As the permanent administrator, switch to `healthcare`. Repeat step 2 for a separate application user. Here, `admin` grants access to FHIR records.
 
 </details>
 
-Run the command for your shell. Open the printed address and sign in as the **application user** within three minutes. The utility listens temporarily on `127.0.0.1:8765`. Your shell captures the access token in `$TOKEN`.
+### Make your first FHIR request
+
+The optional [login tool](tools/login.py) requires Python 3.9 or later and a browser. Run the command for your shell.
 
 **PowerShell**
 
@@ -89,34 +83,38 @@ $TOKEN = python tools/login.py
 TOKEN=$(python3 tools/login.py)
 ```
 
-Only Keycloak is published to the host, on `127.0.0.1:8180`. HAPI, Orthanc, the ABAC service and SAPL stay inside Docker. Search for patients from either shell using the bundled curl client.
+Open the printed URL and sign in as the **application user** within three minutes. The tool listens briefly on `127.0.0.1:8765`. Your shell saves the access token in `$TOKEN`.
+
+Only Keycloak is accessible from your computer. Search for patients using the curl client inside Docker.
 
 ```sh
 docker compose run --rm -T curl -sS -i -H "Authorization: Bearer $TOKEN" http://hapi:8080/fhir/Patient
 ```
 
-Expect `200 OK` and a FHIR search Bundle with no matches on fresh storage. Stop normal mode with `docker compose down`.
+Expect `200 OK` and a FHIR Bundle with no matches on first startup. Stop normal mode with `docker compose down`.
 
-## Configuration
-
-- [`.env.example`](.env.example) lists deployment settings. To change the Keycloak port, set `KEYCLOAK_PORT=18180` in a root `.env` file before first startup. The console moves to `http://localhost:18180/admin/`.
-- [`config/attributes.json`](config/attributes.json) maps clinical identifiers, fields and DICOM tags to policy attributes. Restart HAPI, Orthanc and the ABAC service after edits.
-- [`policies/`](policies/) contains the SAPL rules. SAPL reloads changes automatically. Normal and demo modes share this directory.
-
-## Running the tests
+## Run the tests
 
 ```sh
 docker compose -f compose.test.yaml run --rm --build tests
 ```
 
-The isolated test project uses temporary clinical storage, separate identities and a copy of the policies. It checks authentication, policy decisions, FHIR and DICOMweb operations, concurrency and failure handling. Look for `ABAC unit suite passed`, a final `OK` and exit status zero.
+Tests use dedicated users, a copy of the policies and fresh clinical data. They cover permissions, FHIR and DICOMweb requests, concurrent access and service failures.
 
-Stop the test environment after the run.
+Look for `ABAC unit suite passed`, a final `OK` and exit code `0`. Then stop the remaining test services.
 
 ```sh
 docker compose -f compose.test.yaml down
 ```
 
+## Configuration
+
+- [`.env.example`](.env.example) lists optional settings. No `.env` file is required. On a small laptop, set `COMPOSE_PARALLEL_LIMIT=1` in `.env` to run Compose operations one at a time.
+- [`policies/`](policies/) contains the access rules. Normal and demo modes share these files. SAPL reloads edits automatically.
+- [`config/attributes.json`](config/attributes.json) defines which FHIR fields, identifiers and DICOM tags the policies can use. Restart HAPI, Orthanc and the ABAC service after editing it.
+
 ## Limitations
 
-The bundled deployment is for local development and evaluation with synthetic data. It uses unencrypted connections and Keycloak in development mode. FHIR updates require an existing resource identifier. The Orthanc integration does not support individual frame retrieval.
+- **Creating FHIR records** — Use `POST /fhir/Patient` to create a patient. HAPI assigns the ID. `PUT` and `PATCH` only change existing records.
+- **Downloading images** — You can download a study, a series or a complete DICOM instance. Orthanc supports individual frames, but Healthcare ABAC currently requires you to download the whole instance.
+- **Running multiple servers** — Use one HAPI server and one Orthanc server. Multiple copies cannot coordinate access to the same data.

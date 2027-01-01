@@ -1,178 +1,151 @@
-# Healthcare ABAC Architecture
+# Healthcare ABAC architecture
 
-This document follows a tailored [arc42 template](https://arc42.org/overview) and retains the [original section numbering](https://docs.arc42.org/).
+[Back to the README](README.md) · Selected sections of [arc42](https://arc42.org/overview)
 
 ## 1. Introduction and Goals
 
-Healthcare ABAC provides fine-grained attribute-based access control (ABAC) for clinical records and medical images. The same care team membership can determine who may update a patient record and retrieve a study from the imaging archive.
+Healthcare ABAC uses current clinical information to control access to records and images. Removing a clinician from a patient's care team can prevent both edits to the patient's record in HAPI FHIR and image downloads from Orthanc.
 
-| Quality goal | Architectural approach |
-| --- | --- |
-| Consistent decisions | Both clinical servers use the same policy engine and attribute mappings. |
-| Current clinical context | The ABAC service resolves relationships from clinical records as needed. |
-| Configurability | External files express access rules in the Streaming Attribute Policy Language (SAPL). |
-| Data protection | Servers check resources before disclosure. HAPI also verifies changes before commit. |
+The goals are to keep rules in one place, apply changes in care team membership on the next request and allow access only when a policy explicitly permits it.
 
 ## 3. Context and Scope
 
-Clinicians, nurses and administrators use client applications that obtain bearer tokens from Keycloak, the OpenID Connect identity provider. Clients send clinical requests directly to one of two servers.
+Clinicians, nurses and administrators sign in through Keycloak. Their application sends the access token directly to the server that holds the data.
 
-- **HAPI FHIR** stores Fast Healthcare Interoperability Resources (FHIR) Release 4 records. Its `/fhir` interface accepts resources in JavaScript Object Notation (JSON).
-- **Orthanc** stores Digital Imaging and Communications in Medicine (DICOM) instances. Its `/dicom-web` interface supports queries, image and metadata retrieval, and multipart uploads.
+| Server | Default path | What clients can do |
+| --- | --- | --- |
+| HAPI FHIR | `/fhir` | Read and change FHIR R4 resources in JSON, search records, view history and submit Bundles. |
+| Orthanc | `/dicom-web` | Search for images, download studies, series, instances or metadata, and upload DICOM instances. |
 
-The authorization system comprises integrations inside both servers, the ABAC service and SAPL. The clinical servers return responses directly to clients.
+Each server returns data directly to the client. Image files never pass through the ABAC service.
 
 ## 4. Solution Strategy
 
-Enforcement runs inside each server so it can inspect the data about to be returned or stored. HAPI handles resource parsing, persistence and transactions. Orthanc's native DICOMweb plugin handles imaging requests and multipart data. Reusing these capabilities ties enforcement to each server's integration mechanisms.
+**Check access inside each server.** HAPI compares proposed edits with stored records. Orthanc filters search results by study before dividing them into pages. It checks each uploaded instance before storing it.
 
-Keycloak authenticates users. The ABAC service validates tokens, assembles policy input and coordinates clinical lookups. SAPL returns a single decision per evaluation. The servers deny access by default. This separation lets authors change policies independently of server code, but adds synchronous calls to clinical requests.
+**Share the rules.** Both servers use the same ABAC service and policy engine. The engine reloads rules written in the Streaming Attribute Policy Language (SAPL) when the files change. Neither server needs a rebuild.
 
 ## 5. Building Block View
 
-```mermaid
-flowchart BT
-    C[Client application]
-    subgraph H[HAPI FHIR]
-        F[Authorization integration]
-        FR[Private FHIR reader]
-    end
-    K[Keycloak]
-    subgraph O[Orthanc]
-        D[Authorization integration]
-        DR[Private DICOM reader]
-    end
-    A[ABAC service]
-    S[SAPL policy decision point]
-    P[SAPL policies]
+Dashed arrows show requests for additional information.
 
-    C -->|FHIR| F
-    C -->|Sign in| K
-    C -->|DICOMweb| D
-    F -->|Check access| A
-    D -->|Check access| A
-    K <-->|Keys and reader tokens| A
-    A -.->|Read clinical data| FR
-    A -.->|Read instance tags| DR
-    A -->|Evaluate| S
-    S -.->|Attribute callbacks| A
-    S -->|Loads| P
+```mermaid
+flowchart TD
+    C["Client application"] -->|Sign in| K["Keycloak"]
+    C -->|FHIR requests| H["HAPI FHIR"]
+    C -->|DICOMweb requests| O["Orthanc"]
+    H -->|Check access| A["ABAC service"]
+    O -->|Check access| A
+    A -.->|Get signing keys and service tokens| K
+    A -.->|Look up patients and care teams| H
+    A -.->|Read DICOM metadata| O
+    A -->|Request a decision| S["SAPL policy engine"]
+    S -.->|Ask for more details| A
+    S -->|Load rules| P["SAPL policies"]
 ```
 
-| Building block | Responsibility |
+| Component | Responsibility |
 | --- | --- |
-| Client application | Obtains the user's access token and presents it with each clinical request. |
-| Keycloak | Issues signed user tokens with realm roles and separate service tokens for private readers. |
-| HAPI FHIR and its integration | A request filter, interceptors and provider hooks form a Policy Enforcement Point (PEP). They guard reads, writes, searches and Bundle entries. |
-| Orthanc and its integration | Python hooks form the DICOMweb PEP. They authorize retrievals, filter query results by study before applying offsets and limits, and check each uploaded instance independently. |
-| ABAC service and private readers | The service coordinates decisions and shares the Policy Information Point (PIP) role with the readers. The readers extract clinical data. The service resolves identifiers and derives policy attributes. |
-| SAPL and policy files | SAPL is the Policy Decision Point (PDP). It evaluates the subject, action, resource and environment against the loaded policies, requesting additional attributes as needed. |
+| Keycloak | Signs users in and issues tokens for users and services. |
+| [HAPI FHIR](hapi/src/) and [Orthanc](orthanc/src/) | Java code in HAPI and a Python plugin in Orthanc enforce decisions before returning or changing data. Each server acts as a **Policy Enforcement Point (PEP)**. |
+| [ABAC service](abac-service/src/) | This NestJS service checks the user's identity, describes the requested action to SAPL and answers questions about the clinical data. |
+| [SAPL policies](policies/) and policy engine | Define and evaluate the conditions for access. The engine is the **Policy Decision Point (PDP)**. |
+
+HAPI and Orthanc each provide an internal `POST /attributes` endpoint. The ABAC service uses a separate token for each server. HAPI can return care team members. Orthanc can return patient IDs and imaging details. Together with the ABAC service, these endpoints act as the **Policy Information Point (PIP)**.
 
 ## 6. Runtime View
 
-### Retrieving a magnetic resonance study
+### Can Alice download Patient A's MR study?
 
-The [retrieval policy](policies/dicom-retrieve.sapl) checks a clinician's access to a magnetic resonance (MR) study. Orthanc supplies instance attributes before SAPL evaluates the request. The diagram assumes a current clinician affiliation, groups related FHIR reads and omits repeated service token checks.
+Alice signs in as a clinician and requests a magnetic resonance (MR) study. The diagram groups related lookups to show how the services reach a decision.
 
 ```mermaid
 sequenceDiagram
     participant C as Client
-    participant K as Keycloak
     participant O as Orthanc
     participant A as ABAC service
     participant S as SAPL
     participant H as HAPI FHIR
 
-    C->>K: Sign in, exchange code
-    K-->>C: Access token
-    C->>O: GET /dicom-web/studies/{study} with token
-    O->>A: Authenticate token
-    A-->>O: Authenticated
-    O->>A: Authorize study retrieval
-    A->>O: Read instance tags
-    O-->>A: PatientID, issuer, modality
-    A->>S: Evaluate dicom.retrieve
-    S->>A: Get affiliations
-    A->>H: Find Practitioner, then PractitionerRoles
-    H-->>A: Practitioner and role records
-    A-->>S: Affiliations and codes
-    S->>A: Check CareTeam
-    A->>H: Find Patient by mapped identifier
-    H-->>A: Matching Patient records
-    A->>H: Check Patient and read CareTeams
-    H-->>A: Teams and participants
-    A-->>S: Membership result
-    opt Current team member
-        S->>A: Get instance attributes
-        A-->>S: Collected tags
+    C->>O: Request study with Alice's token
+    O->>A: Validate the token
+    A-->>O: Token is valid
+    O->>A: May Alice download this study?
+    A->>O: Get metadata for each instance
+    O-->>A: Patient ID, issuer and modality
+    A->>S: Evaluate the retrieval policy
+    S->>A: Check Alice's role and care team
+    A->>H: Find Alice, the patient and the care team
+    H-->>A: Roles, organizations and team members
+    A-->>S: Alice's roles and team membership
+    opt Alice meets the role and team requirements
+        S->>A: Get the modality of each instance
+        A-->>S: DICOM metadata from Orthanc
     end
-    S-->>A: Policy decision
-    A-->>O: PERMIT or DENY
-    alt PERMIT
-        O->>O: Retrieve via plugin
-        O-->>C: 200 with study data
-    else DENY
-        O-->>C: 403 without study data
+    S-->>A: Allow or deny
+    A-->>O: Return the decision
+    alt Allowed
+        O-->>C: 200 OK with the study
+    else Denied
+        O-->>C: 403 Forbidden
     end
 ```
 
-The ABAC service matches the token subject to a unique Practitioner using the configured identifier system. The policy requires both a clinician role in the token and a current, active PractitionerRole with an organization and a clinician code.
+The [retrieval policy](policies/dicom-retrieve.sapl) and the ABAC service check four things.
 
-All selected instances must agree on `PatientID` and `IssuerOfPatientID`. The issuer selects a FHIR identifier system. The identifier must resolve to one Patient. An active CareTeam for that Patient must include the Practitioner, with both team and participant periods in effect. Every requested instance must be MR. A mixed study can therefore be denied even when its MR series is accessible.
+1. **Who is Alice?** Her token must include the `clinician` role. Her user ID must match one FHIR `Practitioner` with a current, active `PractitionerRole` as a clinician at an organization.
+2. **Whose study is it?** All instances must share the same `PatientID` and `IssuerOfPatientID`. The issuer tells the service which hospital's numbering system to use. The ID must match exactly one FHIR `Patient` in that system.
+3. **Is Alice on the care team?** Her membership in the patient's active `CareTeam` must be current.
+4. **Is every instance MR?** A study containing both MR and CT images fails this check. Alice can still request the MR series on its own.
 
-In the demo, removing Alice from Patient A's CareTeam blocks her next study retrieval with the same access token. Her organizational affiliation still permits reading Patient A under the [Patient read policy](policies/patient-read.sapl).
+**What if Alice leaves the care team?** Her next download is denied even with the same token. She can still [read Patient A's record](policies/patient-read.sapl) because her `PractitionerRole` links her to the organization named in `Patient.managingOrganization`.
 
-### FHIR interactions
+### How HAPI checks FHIR requests
 
-- For **resource reads**, HAPI authorizes the requested representation and verifies that the outgoing resource matches it. Reading an older version also requires history permission and access to the current resource.
-- For **field-restricted updates**, HAPI reports which paths changed and whether `If-Match` matches the current version. Under the example policy, a nurse replacing a Patient to edit a phone number must preserve unrelated fields. Omitting one counts as a removal. JSON Patch also requires read permission.
-- For **search and pagination**, HAPI checks search permission and filters candidates before filling each page. It expands references only for visible matches and authorizes each related resource separately. Results omit the total. Following a short-lived `next` link with the same token reruns the query and access checks, skipping previous matches.
-- For **batches and transactions**, HAPI checks the Bundle and each entry. Batch entries run serially with independent outcomes. Transactions are atomic. In a mixed transaction, explicit reads see the final uncommitted writes. A denied or failed explicit read rolls back the transaction.
+- **Reads** — A user requesting an older version needs permission to view history and read both the requested and current versions.
+- **Updates** — A nurse changing a phone number with `PUT` must preserve unrelated fields. Leaving out the patient's name would delete it, so the [nurse policy](policies/nurse-update.sapl) rejects the edit. HAPI checks read permission before applying JSON Patch.
+- **Searches** — HAPI fills each page with records the user can read. It checks related records separately and omits the total count. A `next` link requires the same token and repeats the access checks.
+- **Bundles** — HAPI checks the Bundle and each entry. Batch entries succeed or fail independently. In a transaction, all changes succeed or fail together. HAPI runs any requested reads before committing the writes so a denied or failed read rolls back the changes.
 
 ## 7. Deployment View
 
-Docker Compose shares [service definitions](compose.base.yaml) across three modes. See the [README](README.md) for commands.
+The three Docker Compose modes share [service definitions](compose.base.yaml). The [README](README.md) lists the commands.
 
-| Mode | Initialization and storage | Published services |
+| Mode | Initial data and storage | Accessible from the host |
 | --- | --- | --- |
-| [Normal](compose.yaml) (default) | Empty clinical stores on first start. Named volumes retain credentials, Keycloak data, FHIR records and the archive. | Keycloak on `127.0.0.1:8180` by default |
-| [Demo](compose.demo.yaml) | Separate persistent volumes. HAPI imports synthetic records before accepting traffic. A seed job uploads images through authorized DICOMweb requests. | Same Keycloak binding |
-| [Test](compose.test.yaml) | Separate credentials, users and policy copy. Temporary clinical stores are refreshed for each suite. A fault simulator exercises dependency failures. | None |
+| [Normal](compose.yaml) | Starts empty. Docker volumes retain records, images, accounts and credentials. | Keycloak at `127.0.0.1:8180` by default |
+| [Demo](compose.demo.yaml) | Loads synthetic records and uploads images through DICOMweb. Uses separate persistent volumes. | Keycloak on the same default port |
+| [Test](compose.test.yaml) | Uses test accounts, a copy of the policies and fresh clinical data for each run. | No services |
 
-The setup job generates service credentials and the initial realm for Keycloak to import. HAPI and Orthanc share a private network with the on-demand curl client in normal mode. Each clinical server hosts its private `/attributes` reader on the same port as its clinical interface. The ABAC service reaches both servers and connects to SAPL on an internal policy network.
+The setup container prepares credentials and the Keycloak realm. HAPI and Orthanc serve `/attributes` on the same ports as their clinical APIs. Both stay inside Docker, where the normal mode curl client can reach them.
 
 ## 8. Crosscutting Concepts
 
-### Identity propagation
+### Authentication and access decisions
 
-Normal login uses the authorization code flow with Proof Key for Code Exchange (PKCE). The demo's `automation` client uses the password grant.
+Normal login uses the authorization code flow with PKCE. The demo uses a separate client and a password grant. The ABAC service checks the token's signature, issuer, audience, lifetime and client. Each server requires a valid `PERMIT` response matching its request ID.
 
-Clinical servers send their key, the bearer token and a fresh request identifier to `/v1/authenticate` and `/v1/authorize`. The ABAC service checks the signature, issuer, audience, lifetime and client. It obtains separate reader tokens from Keycloak using client credentials. Each reader calls the ABAC service to authenticate its token.
+| Situation | What the client sees |
+| --- | --- |
+| Missing or invalid access token | `401 Unauthorized` |
+| No policy allows access | `403 Forbidden` for a direct request. Searches omit records the user cannot read. |
+| A required check fails or times out | `503 Service Unavailable` for the affected operation. Searches stop instead of returning partial results. |
 
-### Decision handling
+For Alice's download, confirmed removal from the team means `403`. If HAPI cannot answer the membership question, the result is `503`.
 
-A protected operation or disclosure requires an explicit `PERMIT` in a valid response matching the request identifier. Invalid credentials produce `401`. Denial or lack of an applicable grant produces `403` for direct access or excludes a search candidate.
+### Clinical data and updates
 
-A negative membership answer is valid. A failed or unfinished lookup, malformed decision or evaluation timeout produces `503` for the affected operation. Queries abort, but batch entries and uploaded instances can succeed independently.
+The [attribute configuration](config/attributes.json) selects identifiers, FHIR fields and DICOM tags for policies. The ABAC service can reuse lookups within one FHIR page or DICOMweb query.
 
-### Attribute and policy configuration
-
-Deployment settings supply service addresses and identity parameters. The clinical servers and ABAC service load [attribute mappings](config/attributes.json) at startup. SAPL watches the [policy directory](policies/). Each decision gets a unique callback address valid only during evaluation. The ABAC service can reuse lookups within one FHIR page or DICOMweb query.
-
-### Write integrity and concurrency
-
-HAPI compares current and proposed content, excluding server-managed version and timestamp fields. Before commit it verifies the stored result against the authorized change. Returning the stored representation requires a separate read decision. A policy denial suppresses the body. An evaluation failure rolls back the write.
-
-HAPI allows concurrent reads and takes an exclusive lock for writes and Bundles. Orthanc serializes clinical operations. Private readers bypass these locks and see committed data. The ABAC service rejects lookups that could depend on pending transaction writes to the same resource type.
+Once HAPI resolves references, it checks that the saved record matches the approved change. Returning the updated record requires a separate read check. If the policy denies the read, HAPI can save the change without returning the record. If the check cannot finish, HAPI rolls back the write.
 
 ## 11. Risks and Technical Debt
 
-| Limitation | Implication and current safeguards |
+| Situation | Practical consequence |
 | --- | --- |
-| Process-local locking | Concurrency controls assume one HAPI instance and one Orthanc instance. They cannot coordinate replicas. |
-| Independent transactions | FHIR changes and DICOM transfers have no shared transaction. A team change affects subsequent requests but cannot revoke a transfer underway. |
-| Synchronous dependencies | Slow or unavailable services can block access. Timeouts and bounded requests limit waiting and prevent disclosure on evaluation failure. |
-| Live pagination | Changes between pages can affect results. Token-bound links track prior matches without providing snapshot isolation. |
-| HAPI integration | Authorization depends on provider bindings and hook order. The Dockerfile pins the HAPI version. Integration tests exercise paging, retries and rollback. |
-| Callback routing | Callback state lives in memory. SAPL must reach the ABAC process that created the callback address. |
-| External deployment | Compose provides no Transport Layer Security (TLS) termination. Outbound clients use standard certificate trust settings. Tests cover address configuration but do not verify external TLS connections end to end. |
+| Multiple servers | HAPI allows concurrent reads but runs writes and Bundles exclusively. Orthanc handles one clinical operation at a time. These controls work only within one copy of each server. |
+| FHIR changes during an image transfer | HAPI and Orthanc cannot roll back each other's changes. Removing a team member cannot stop a transfer already underway. |
+| Slow or unavailable services | Requests can time out with `503`. SAPL must send follow-up questions to the ABAC process handling the original request. |
+| Changes between pages | Each page reflects current data and permissions, so results can change during a search. |
+| HAPI upgrades | Changes in the order of HAPI's checks can affect access decisions. Verify writes, Bundles, retries and pagination with the integration tests. |
+| External deployment | Compose uses HTTP and Keycloak development mode. External HTTPS connections and reverse proxies remain unverified. |
